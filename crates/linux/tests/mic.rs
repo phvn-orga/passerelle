@@ -4,14 +4,12 @@
 
 mod common;
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::*;
-use passerelle_proto::{MIC_FRAME_BYTES, Message, MicDemand};
+use passerelle_proto::{ClipboardContent, MIC_FRAME_BYTES, Message, MicDemand};
 use tokio::time::{Instant, sleep};
-// ---------------------------------------------------------------------------------------------
-// Microphone, with a double of pw-record. Real time: the doubles are real processes, and the
-// virtual clock would run ahead while they start.
 
 /// A directory for one double of `pw-record`, removed at the end of the test.
 struct Double {
@@ -26,29 +24,36 @@ impl Double {
         Double { dir }
     }
 
-    /// `sh -c` running `script` after noting its pid in `starts`, one line per start.
-    fn command(&self, script: &str) -> Vec<String> {
+    /// `sh -c` noting its pid in `starts`, one line per start, then `exec program`: the pid
+    /// noted is the double's own, the one the agent kills and reaps.
+    fn command(&self, program: &str) -> Vec<String> {
         let starts = self.dir.join("starts");
         vec![
             "sh".into(),
             "-c".into(),
-            format!("echo $$ >> '{}'; {script}", starts.display()),
+            format!("echo $$ >> '{}'; exec {program}", starts.display()),
         ]
     }
 
-    /// Emits silence until killed, 1000 bytes every 10 ms.
+    /// Emits ten frames of silence, then waits until killed: a single process.
     fn endless(&self) -> Vec<String> {
-        self.command("while :; do head -c 1000 /dev/zero; sleep 0.01; done")
+        let audio = self.dir.join("audio");
+        std::fs::write(&audio, vec![0u8; 10 * MIC_FRAME_BYTES]).unwrap();
+        self.command(&format!("tail -c +1 -f '{}'", audio.display()))
     }
 
     /// Pids of the doubles started so far.
     fn starts(&self) -> Vec<u32> {
-        std::fs::read_to_string(self.dir.join("starts"))
-            .unwrap_or_default()
-            .lines()
-            .map(|line| line.parse().unwrap())
-            .collect()
+        starts_in(&self.dir)
     }
+}
+
+fn starts_in(dir: &std::path::Path) -> Vec<u32> {
+    std::fs::read_to_string(dir.join("starts"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| line.parse().unwrap())
+        .collect()
 }
 
 impl Drop for Double {
@@ -71,6 +76,14 @@ fn reaped(pid: u32) -> bool {
     !std::path::Path::new(&format!("/proc/{pid}")).exists()
 }
 
+/// Real time keeps Pings flowing, so `recv` alone would wait forever for a frame that never
+/// comes: give up after 10 s.
+async fn within<T>(expected: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(10), expected)
+        .await
+        .expect("the expected frame did not come within 10 s")
+}
+
 fn demand(active: bool) -> Message {
     Message::MicDemand(MicDemand {
         active,
@@ -89,7 +102,9 @@ async fn microphone_waits_for_the_focus() {
     assert!(double.starts().is_empty());
 
     h.focus(MOONLIGHT).await;
-    assert!(matches!(peer.recv().await, Message::MicAudio(pcm) if pcm.len() == MIC_FRAME_BYTES));
+    assert!(
+        matches!(within(peer.recv()).await, Message::MicAudio(pcm) if pcm.len() == MIC_FRAME_BYTES)
+    );
     assert_eq!(double.starts().len(), 1);
     assert!(logged().contains("microphone: sending started (requested by claude.exe)"));
 }
@@ -106,7 +121,7 @@ async fn microphone_waits_for_the_demand() {
     assert!(double.starts().is_empty());
 
     peer.send(demand(true)).await;
-    assert!(matches!(peer.recv().await, Message::MicAudio(_)));
+    assert!(matches!(within(peer.recv()).await, Message::MicAudio(_)));
 }
 
 #[tokio::test]
@@ -116,10 +131,10 @@ async fn microphone_stops_when_the_demand_ends() {
     let mut peer = h.windows.accept().await;
     h.focus(MOONLIGHT).await;
     peer.send(demand(true)).await;
-    assert!(matches!(peer.recv().await, Message::MicAudio(_)));
+    assert!(matches!(within(peer.recv()).await, Message::MicAudio(_)));
 
     peer.send(demand(false)).await;
-    assert_eq!(peer.recv_skipping_audio().await, Message::MicStop);
+    assert_eq!(within(peer.recv_skipping_audio()).await, Message::MicStop);
     // MicStop goes out once the command is killed and reaped.
     assert!(reaped(double.starts()[0]));
     peer.quiet_for(Duration::from_millis(500)).await;
@@ -132,12 +147,12 @@ async fn microphone_stops_when_moonlight_loses_the_focus() {
     let mut peer = h.windows.accept().await;
     h.focus(MOONLIGHT).await;
     peer.send(demand(true)).await;
-    assert!(matches!(peer.recv().await, Message::MicAudio(_)));
+    assert!(matches!(within(peer.recv()).await, Message::MicAudio(_)));
 
     h.focus(TERMINAL).await;
-    assert_eq!(peer.recv_skipping_audio().await, Message::MicStop);
+    assert_eq!(within(peer.recv_skipping_audio()).await, Message::MicStop);
     assert!(reaped(double.starts()[0]));
-    assert_eq!(peer.recv().await, Message::ClipboardPull);
+    assert_eq!(within(peer.recv()).await, Message::ClipboardPull);
 }
 
 #[tokio::test]
@@ -147,7 +162,7 @@ async fn microphone_stops_when_the_connection_closes() {
     let mut peer = h.windows.accept().await;
     h.focus(MOONLIGHT).await;
     peer.send(demand(true)).await;
-    assert!(matches!(peer.recv().await, Message::MicAudio(_)));
+    assert!(matches!(within(peer.recv()).await, Message::MicAudio(_)));
     let pid = double.starts()[0];
 
     drop(peer);
@@ -170,9 +185,9 @@ async fn capture_that_ends_alone_is_not_restarted_in_a_loop() {
     let mut peer = h.windows.accept().await;
     h.focus(MOONLIGHT).await;
     peer.send(demand(true)).await;
-    assert!(matches!(peer.recv().await, Message::MicAudio(_)));
-    assert!(matches!(peer.recv().await, Message::MicAudio(_)));
-    assert_eq!(peer.recv().await, Message::MicStop);
+    assert!(matches!(within(peer.recv()).await, Message::MicAudio(_)));
+    assert!(matches!(within(peer.recv()).await, Message::MicAudio(_)));
+    assert_eq!(within(peer.recv()).await, Message::MicStop);
     peer.quiet_for(SECOND).await;
     assert_eq!(double.starts().len(), 1);
     assert!(reaped(double.starts()[0]));
@@ -181,8 +196,42 @@ async fn capture_that_ends_alone_is_not_restarted_in_a_loop() {
     // A new demand starts it again.
     peer.send(demand(false)).await;
     peer.send(demand(true)).await;
-    assert!(matches!(peer.recv().await, Message::MicAudio(_)));
+    assert!(matches!(within(peer.recv()).await, Message::MicAudio(_)));
     assert_eq!(double.starts().len(), 2);
+    assert_eq!(within(peer.recv_skipping_audio()).await, Message::MicStop);
+
+    // So does an active demand sent again, without an inactive one in between.
+    peer.send(demand(true)).await;
+    assert!(matches!(within(peer.recv()).await, Message::MicAudio(_)));
+    assert_eq!(double.starts().len(), 3);
+}
+
+/// The capture starts once the clipboard went out: started before, its output would pile up
+/// unread during a large push and reach Windows late, all at once.
+#[tokio::test]
+async fn capture_starts_after_the_clipboard_push() {
+    let double = Double::new("after-push");
+    let h = Harness::start_with_mic(double.endless()).await;
+    let started_at_read = Arc::new(Mutex::new(None));
+    {
+        let started_at_read = started_at_read.clone();
+        let dir = double.dir.clone();
+        h.shell.slow_reads(Duration::from_millis(300), move || {
+            *started_at_read.lock().unwrap() = Some(starts_in(&dir).len());
+        });
+    }
+    h.shell.copy_text("A");
+    let mut peer = h.windows.accept().await;
+    peer.send(demand(true)).await;
+    peer.quiet_for(Duration::from_millis(200)).await;
+
+    h.focus(MOONLIGHT).await;
+    assert_eq!(
+        within(peer.recv()).await,
+        Message::ClipboardData(ClipboardContent::Text("A".into()))
+    );
+    assert!(matches!(within(peer.recv()).await, Message::MicAudio(_)));
+    assert_eq!(*started_at_read.lock().unwrap(), Some(0));
 }
 
 #[tokio::test]
@@ -192,7 +241,7 @@ async fn capture_that_cannot_start_sends_mic_stop_once() {
     let mut peer = h.windows.accept().await;
     h.focus(MOONLIGHT).await;
     peer.send(demand(true)).await;
-    assert_eq!(peer.recv().await, Message::MicStop);
+    assert_eq!(within(peer.recv()).await, Message::MicStop);
     peer.quiet_for(SECOND).await;
     assert!(logged().contains("microphone: cannot start /nonexistent/pw-record"));
 }

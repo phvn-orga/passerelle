@@ -127,11 +127,13 @@ where
             frame = reader.read() => Event::Frame(frame),
             focused = next_value(&mut session.state.focus) => Event::Focus(focused),
             running = next_value(&mut session.state.moonlight) => Event::Moonlight(running),
-            pcm = next_mic_frame(&mut session.mic) => Event::MicFrame(pcm),
             () = sleep_until(session.pull_deadline.unwrap_or_else(Instant::now)),
                 if session.pull_deadline.is_some() => Event::PullTimeout,
             () = sleep_until(silent_at) => Event::PeerSilent,
             () = sleep_until(session.last_sent + PING_INTERVAL) => Event::PingDue,
+            // Last: a capture backlog, on a link slower than the microphone, is always ready
+            // and would otherwise keep the deadlines above from ever running.
+            pcm = next_mic_frame(&mut session.mic) => Event::MicFrame(pcm),
         };
         match event {
             Event::Frame(frame) => {
@@ -149,10 +151,13 @@ where
             }
             Event::Focus(focused) if focused != session.focused => {
                 session.focused = focused;
-                session.update_mic().await?;
                 if focused {
                     session.push().await?;
+                    // After the push: nothing reads the capture while a large content goes out,
+                    // and the backlog would then reach Windows late, all at once.
+                    session.update_mic(false).await?;
                 } else {
+                    session.update_mic(false).await?;
                     session.pull().await?;
                 }
             }
@@ -162,7 +167,7 @@ where
                 // the extension may not have reported yet: fetch the Windows clipboard first.
                 if session.focused {
                     session.focused = false;
-                    session.update_mic().await?;
+                    session.update_mic(false).await?;
                     session.pull().await?;
                 }
                 if session.pull_deadline.is_none() {
@@ -258,7 +263,7 @@ impl<S: Shell, IO: AsyncRead + AsyncWrite> Session<'_, S, IO> {
                     "microphone demand from Windows"
                 );
                 self.mic_demand = Some(demand);
-                self.update_mic().await
+                self.update_mic(true).await
             }
             Message::ClipboardData(content) => {
                 if self.pull_deadline.take().is_none() {
@@ -361,14 +366,18 @@ impl<S: Shell, IO: AsyncRead + AsyncWrite> Session<'_, S, IO> {
     }
 
     /// The microphone runs only while Windows asks for it and Moonlight has the focus.
-    async fn update_mic(&mut self) -> Result<(), SessionError> {
+    ///
+    /// A capture that failed or ended on its own starts again when the demand or the focus
+    /// changes, or when Windows sends an active demand again (`demand_received`): each retry
+    /// answers a message or a gesture, never a loop.
+    async fn update_mic(&mut self, demand_received: bool) -> Result<(), SessionError> {
         let demand = self.mic_demand.as_ref().filter(|demand| demand.active);
         let wanted = self.focused && demand.is_some();
-        if wanted == self.mic_wanted {
-            return Ok(());
-        }
-        self.mic_wanted = wanted;
+        let was_wanted = std::mem::replace(&mut self.mic_wanted, wanted);
         if wanted {
+            if self.mic.is_some() || (was_wanted && !demand_received) {
+                return Ok(());
+            }
             let process = demand
                 .and_then(|demand| demand.process.clone())
                 .unwrap_or_else(|| "-".into());
@@ -379,8 +388,8 @@ impl<S: Shell, IO: AsyncRead + AsyncWrite> Session<'_, S, IO> {
                 }
                 Err(err) => {
                     warn!(
-                        "microphone: cannot start {}: {err}; not retried until the demand or \
-                         the focus changes",
+                        "microphone: cannot start {}: {err}; retried on the next demand or \
+                         focus change",
                         self.mic_program()
                     );
                     self.send(Message::MicStop).await?;
@@ -406,8 +415,7 @@ impl<S: Shell, IO: AsyncRead + AsyncWrite> Session<'_, S, IO> {
         };
         let status = capture.stop().await;
         warn!(
-            "microphone: {} ended on its own ({}); not restarted until the demand or the focus \
-             changes",
+            "microphone: {} ended on its own ({}); restarted on the next demand or focus change",
             self.mic_program(),
             match status {
                 Ok(status) => status.to_string(),

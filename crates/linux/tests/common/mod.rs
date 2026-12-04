@@ -42,6 +42,10 @@ pub struct FakeShell(Arc<Mutex<ShellState>>);
 pub struct ShellState {
     pub clipboard: ShellClipboard,
     pub written: Vec<ClipboardContent>,
+    /// Runs on each clipboard read, after `read_delay`.
+    pub on_read: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// How long a clipboard read takes, like a large image through D-Bus.
+    pub read_delay: Duration,
 }
 
 impl FakeShell {
@@ -49,6 +53,8 @@ impl FakeShell {
         FakeShell(Arc::new(Mutex::new(ShellState {
             clipboard: ShellClipboard::Empty,
             written: Vec::new(),
+            on_read: None,
+            read_delay: Duration::ZERO,
         })))
     }
 
@@ -64,6 +70,13 @@ impl FakeShell {
     pub fn written(&self) -> Vec<ClipboardContent> {
         self.0.lock().unwrap().written.clone()
     }
+
+    /// Makes each clipboard read take `delay`, then run `hook`.
+    pub fn slow_reads(&self, delay: Duration, hook: impl Fn() + Send + Sync + 'static) {
+        let mut state = self.0.lock().unwrap();
+        state.read_delay = delay;
+        state.on_read = Some(Arc::new(hook));
+    }
 }
 
 impl Shell for FakeShell {
@@ -72,6 +85,16 @@ impl Shell for FakeShell {
     }
 
     async fn clipboard_read(&self) -> Result<ShellClipboard, ShellError> {
+        let (delay, hook) = {
+            let state = self.0.lock().unwrap();
+            (state.read_delay, state.on_read.clone())
+        };
+        if !delay.is_zero() {
+            sleep(delay).await;
+        }
+        if let Some(hook) = hook {
+            hook();
+        }
         Ok(self.0.lock().unwrap().clipboard.clone())
     }
 

@@ -136,12 +136,13 @@ l'ancien contenu : c'est la seule limite connue, et elle est acceptée.
   défaut celui de Claude Code) y a une session active, il envoie `MicDemand { active: true }`, puis
   `active: false` quand plus aucun n'enregistre.
 - **Côté Linux**, l'agent envoie le son tant que la demande est active et que Moonlight a le focus. Il
-  lance alors `pw-record --raw --format s16 --rate 48000 --channels 1 -` sur le micro par défaut
-  (sans `--raw`, `pw-record` écrit un en-tête AU avant les échantillons), découpe le flux en trames de
-  20 ms et les envoie. Il arrête `pw-record` dès que l'une des deux conditions tombe ou que la connexion
-  se ferme, ce qui referme le micro, attend sa fin, puis envoie `MicStop` si la connexion vit encore.
-  Un `pw-record` qui ne démarre pas ou s'arrête seul donne aussi `MicStop`, et n'est relancé qu'au
-  prochain changement de la demande ou du focus. `pw-record` meurt avec l'agent, même tué brutalement
+  lance alors `pw-record --raw --format s16 --rate 48000 --channels 1 -` sur le micro par défaut (sans
+  `--raw`, `pw-record` écrit un en-tête AU avant les échantillons), découpe le flux en trames de 20 ms
+  et les envoie, une fois le presse-papiers poussé. Il arrête `pw-record` dès que l'une des deux
+  conditions tombe ou que la connexion se ferme, ce qui referme le micro, attend sa fin, puis envoie
+  `MicStop` si la connexion vit encore. Un `pw-record` qui ne démarre pas ou s'arrête seul donne aussi
+  `MicStop`, et n'est relancé qu'au prochain `MicDemand` actif reçu ou au prochain retour du focus sur
+  Moonlight, jamais en boucle. `pw-record` meurt avec l'agent, même tué brutalement
   (`PR_SET_PDEATHSIG`).
 - **Côté Windows**, l'agent joue les trames reçues dans `CABLE Input` par WASAPI, avec un tampon de
   60 ms pour absorber la gigue, et du silence quand rien n'arrive.
