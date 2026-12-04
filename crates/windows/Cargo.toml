@@ -1,0 +1,20 @@
+[package]
+name = "passerelle-windows"
+description = "passerelle agent for the Windows PC"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+# The binary is `passerelle-windows.exe`: naming it `passerelle` would collide
+# with the Linux agent in `target/` when the workspace builds on Linux. The
+# release publishes it as `passerelle.exe`.
+
+[dependencies]
+passerelle-proto = { path = "../proto" }
+
+# Windows-only dependencies go under this table, so that the crate stays an
+# empty stub on other targets and `cargo test --workspace` on Linux pulls none.
+[target.'cfg(windows)'.dependencies]
+
+[lints]
+workspace = true

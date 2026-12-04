@@ -1,0 +1,61 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --locked -p passerelle
+      - run: |
+          mkdir dist
+          cp target/release/passerelle dist/passerelle
+          # The extension directory may still be empty: build the zip with
+          # Python, which writes an empty archive where `zip` would refuse.
+          python3 - <<'PY'
+          import pathlib, zipfile
+          root = pathlib.Path("gnome-extension/passerelle@phvn")
+          with zipfile.ZipFile("dist/passerelle@phvn.shell-extension.zip", "w", zipfile.ZIP_DEFLATED) as z:
+              for path in sorted(root.rglob("*")) if root.is_dir() else []:
+                  if path.is_file():
+                      z.write(path, path.relative_to(root))
+          PY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: dist/
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --locked -p passerelle-windows
+      - run: |
+          mkdir dist
+          copy target\release\passerelle-windows.exe dist\passerelle.exe
+        shell: cmd
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: dist/
+
+  publish:
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
