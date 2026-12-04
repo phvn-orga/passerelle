@@ -90,6 +90,11 @@ impl Config {
             if value.trim().is_empty() {
                 return Err(InvalidConfig(format!("`{key}` must not be empty")));
             }
+            if value.trim() != value {
+                return Err(InvalidConfig(format!(
+                    "`{key}` must not start or end with spaces: {value:?}"
+                )));
+            }
         }
         if config.port == 0 {
             return Err(InvalidConfig("`port` must not be 0".into()));
@@ -159,6 +164,32 @@ mod tests {
         assert!(err.0.contains("peer"), "{err}");
         let err = Config::parse("peer = \"a\"\npeer_name = \"b\"\nport = 0\n").unwrap_err();
         assert!(err.0.contains("port"), "{err}");
+    }
+
+    #[test]
+    fn values_with_surrounding_spaces_are_refused() {
+        let err = Config::parse("peer = \" 10.42.0.3\"\npeer_name = \"b\"\n").unwrap_err();
+        assert_eq!(
+            err.0,
+            "`peer` must not start or end with spaces: \" 10.42.0.3\""
+        );
+        let err = Config::parse("peer = \"a\"\npeer_name = \"pc \"\n").unwrap_err();
+        assert!(err.0.contains("peer_name"), "{err}");
+    }
+
+    #[test]
+    fn invalid_file_is_a_configuration_error() {
+        let path =
+            std::env::temp_dir().join(format!("passerelle-test-{}.toml", std::process::id()));
+        std::fs::write(&path, "peer = \"10.42.0.3 \"\npeer_name = \"pc\"\n").unwrap();
+        let err = Config::load(&path).unwrap_err();
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches!(err, ConfigError::Invalid { .. }), "{err}");
+        assert!(
+            err.to_string()
+                .contains("must not start or end with spaces"),
+            "{err}"
+        );
     }
 
     #[test]
