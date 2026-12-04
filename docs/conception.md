@@ -43,7 +43,8 @@ agent passerelle (service systemd de l'utilisateur)        · joue le son reçu 
 ```
 
 - **Linux appelle, Windows écoute.** Le poste Linux n'ouvre aucun port. L'agent Linux ouvre la connexion
-  quand un processus Moonlight existe, la referme quand il n'y en a plus, et se reconnecte avec un
+  quand un processus Moonlight existe, la referme quand il n'y en a plus (après avoir récupéré le
+  presse-papiers de Windows si Moonlight avait le focus), et se reconnecte avec un
   délai croissant (1 s, 2 s, 4 s… jusqu'à 30 s) quand elle tombe.
 - **Un seul flux TCP** porte tout (messages de contrôle, presse-papiers, audio). Le protocole est décrit
   dans [protocole.md](protocole.md) et implémenté une seule fois, dans la caisse `passerelle-proto`,
@@ -187,7 +188,9 @@ playback_device = "CABLE Input"
 
 Chaque agent journalise ses décisions sans jamais écrire un contenu : « presse-papiers envoyé (texte,
 42 octets) », « ignoré (secret) », « micro : demande de claude.exe, envoi démarré ». C'est ce qui
-permet de comprendre un copier-coller qui n'a pas fait ce qu'on attendait.
+permet de comprendre un copier-coller qui n'a pas fait ce qu'on attendait. Les messages sont en
+anglais, comme les textes d'erreur de `passerelle-proto` : `clipboard sent (text, 42 bytes)`,
+`clipboard not sent: secret`, `clipboard not sent: too large`.
 
 ## Marqueurs de secret
 

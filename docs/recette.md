@@ -14,9 +14,9 @@ depuis Linux, avec Moonlight ouvert sur le bureau Windows. Une ligne qui échoue
 | 5 | Copier une plage dans un tableur, passer de l'autre côté, coller | le texte de la plage, pas une image |
 | 6 | Copier A sous Windows, sortir sans rien copier sous Linux, rentrer, coller | A (rien n'a été écrasé) |
 | 7 | Copier A sous Linux, entrer, ressortir, rentrer, coller | A, et le journal montre un seul envoi |
-| 8 | Copier un mot de passe depuis le gestionnaire sous Linux, entrer, coller | l'ancien contenu ; journal « ignoré (secret) » |
+| 8 | Copier un mot de passe depuis le gestionnaire sous Linux, entrer, coller | l'ancien contenu ; journal `clipboard not sent: secret` |
 | 9 | Même chose depuis un gestionnaire sous Windows, sortir, coller sous Linux | l'ancien contenu ; journal « ignoré (secret) » |
-| 10 | Copier une image de plus de 20 Mio, passer de l'autre côté | rien ne change ; journal « trop gros » |
+| 10 | Copier une image de plus de 20 Mio, passer de l'autre côté | rien ne change ; journal `clipboard not sent: too large` |
 | 11 | Couper le Wi-Fi du portable, copier sous Linux, rétablir, entrer, coller | le texte, après reconnexion |
 | 12 | Survoler la vue d'ensemble de GNOME sans quitter Moonlight | aucun échange dans le journal |
 

@@ -2,6 +2,7 @@
 
 use passerelle_proto::{Error, Message, parse_header};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::time::Instant;
 
 const HEADER_LEN: usize = 4;
 const READ_CHUNK: usize = 64 * 1024;
@@ -13,6 +14,7 @@ const READ_CHUNK: usize = 64 * 1024;
 pub struct FrameReader<R> {
     inner: R,
     buf: Vec<u8>,
+    last_received: Instant,
 }
 
 impl<R: AsyncRead + Unpin> FrameReader<R> {
@@ -20,7 +22,14 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
         FrameReader {
             inner,
             buf: Vec::new(),
+            last_received: Instant::now(),
         }
+    }
+
+    /// When the last bytes arrived, whole frame or not; creation time before any.
+    /// A large frame on a slow link keeps the peer alive while it trickles in.
+    pub fn last_received(&self) -> Instant {
+        self.last_received
     }
 
     /// Reads and decodes the next message.
@@ -41,6 +50,7 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
                     Error::Truncated
                 });
             }
+            self.last_received = Instant::now();
         }
     }
 

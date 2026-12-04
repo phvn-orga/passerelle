@@ -5,17 +5,21 @@
 
 use std::cell::RefCell;
 use std::io::Cursor;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, Once};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use passerelle::agent;
+use passerelle::agent::{self, State};
 use passerelle::config::Config;
 use passerelle::focus;
+use passerelle::session::{self, SessionError};
 use passerelle::shell::{Shell, ShellClipboard, ShellError};
 use passerelle::wire::{FrameReader, write_message};
 use passerelle_proto::{
     ClipboardContent, Hello, MAX_CONTENT_LEN, Message, MicDemand, PROTOCOL_VERSION, Role,
 };
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpListener;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::{mpsc, watch};
@@ -378,6 +382,47 @@ async fn silent_peer_is_dropped_after_15_s() {
     assert_eq!(start.elapsed(), Duration::from_secs(15));
 }
 
+/// A frame that trickles in over more than 15 s keeps the connection: silence counts in bytes,
+/// not in whole frames (a 20 MiB clipboard on slow Wi-Fi).
+#[tokio::test(start_paused = true)]
+async fn slow_frame_keeps_the_connection() {
+    let h = Harness::start().await;
+    let mut peer = h.windows.accept().await;
+    let frame = Message::MicDemand(MicDemand {
+        active: false,
+        process: Some("claude.exe".into()),
+    })
+    .encode()
+    .unwrap();
+    // One chunk every 6 s, 36 s in all; the agent's Pings wait unread meanwhile.
+    for chunk in frame.chunks(frame.len().div_ceil(6)) {
+        peer.writer.write_all(chunk).await.unwrap();
+        sleep(Duration::from_secs(6)).await;
+    }
+    peer.quiet_for(Duration::from_secs(20)).await;
+}
+
+/// A frame that stops halfway: the connection closes 15 s after its last byte.
+#[tokio::test(start_paused = true)]
+async fn frame_stalled_halfway_closes_15_s_after_its_last_byte() {
+    let h = Harness::start().await;
+    let mut peer = h.windows.accept().await;
+    let frame = Message::MicDemand(MicDemand {
+        active: false,
+        process: None,
+    })
+    .encode()
+    .unwrap();
+    sleep(Duration::from_secs(10)).await;
+    peer.writer.write_all(&frame[..6]).await.unwrap();
+    let last_byte = Instant::now();
+    // No Pong: a frame of ours is half written.
+    while let Some(message) = peer.read().await {
+        assert_eq!(message, Message::Ping);
+    }
+    assert_eq!(last_byte.elapsed(), Duration::from_secs(15));
+}
+
 #[tokio::test(start_paused = true)]
 async fn reconnection_delay_doubles() {
     let h = Harness::start().await;
@@ -609,6 +654,155 @@ async fn answer_arriving_after_returning_to_windows_is_ignored() {
     peer.send(Message::ClipboardData(text("late"))).await;
     peer.quiet_for(Duration::from_secs(3)).await;
     assert!(h.shell.written().is_empty());
+}
+
+/// Out and back in with a new Linux copy, then out again before the first answer arrives: that
+/// answer was read before Windows received the Linux copy, and must not replace it on Linux.
+#[tokio::test(start_paused = true)]
+async fn answer_older_than_a_push_is_ignored_after_leaving_again() {
+    let h = Harness::start().await;
+    let mut peer = h.windows.accept().await;
+    h.focus(MOONLIGHT).await;
+    h.focus(TERMINAL).await;
+    assert_eq!(peer.recv().await, Message::ClipboardPull);
+    h.shell.copy_text("newer on Linux");
+    h.focus(MOONLIGHT).await;
+    assert_eq!(
+        peer.recv().await,
+        Message::ClipboardData(text("newer on Linux"))
+    );
+    h.focus(TERMINAL).await;
+    peer.send(Message::ClipboardData(text("older on Windows")))
+        .await;
+    peer.quiet_for(Duration::from_secs(3)).await;
+    assert!(h.shell.written().is_empty());
+}
+
+/// Quitting Moonlight while it has the focus, before the focus change is reported.
+#[tokio::test(start_paused = true)]
+async fn quitting_moonlight_fetches_the_windows_clipboard_first() {
+    let h = Harness::start().await;
+    let mut peer = h.windows.accept().await;
+    h.focus(MOONLIGHT).await;
+    h.moonlight.send_replace(false);
+    assert_eq!(peer.recv().await, Message::ClipboardPull);
+    peer.send(Message::ClipboardData(text("from windows")))
+        .await;
+    peer.closed().await;
+    assert_eq!(h.shell.written(), [text("from windows")]);
+}
+
+/// A peer that keeps frames coming cannot hold a ClipboardPull open past its 5 s: the biased
+/// `select!` never reaches the deadline branch then, so the deadline is also checked after each
+/// frame. Real time: an endless stream of ready frames never lets the virtual clock move.
+#[test]
+fn pull_deadline_holds_against_a_flood_of_frames() {
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async move {
+            let (focus_tx, focus_rx) = watch::channel(true);
+            let (_moonlight_tx, moonlight_rx) = watch::channel(true);
+            let mut state = State {
+                shell: FakeShell::new(),
+                focus: focus_rx,
+                moonlight: moonlight_rx,
+                last_synced: None,
+                hostname: LINUX_NAME.into(),
+                peer_name: "payangar-pc".into(),
+            };
+            tokio::spawn(async move {
+                sleep(Duration::from_millis(50)).await;
+                focus_tx.send_replace(false);
+                std::future::pending::<()>().await;
+            });
+            let start = Instant::now();
+            let result = session::run(PongFlood::new(), &mut state, || {}).await;
+            done_tx.send((result, start.elapsed())).unwrap();
+        });
+    });
+    let (result, elapsed) = done_rx
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the ClipboardPull stayed open under the flood");
+    assert!(
+        matches!(result, Err(SessionError::PullTimeout)),
+        "{result:?}"
+    );
+    assert!(elapsed < Duration::from_secs(7), "{elapsed:?}");
+}
+
+/// A Windows agent that answers Hello, then floods Pongs once it receives a ClipboardPull.
+struct PongFlood {
+    to_read: Vec<u8>,
+    flooding: bool,
+    written: Vec<u8>,
+    reader: Option<Waker>,
+}
+
+impl PongFlood {
+    fn new() -> Self {
+        PongFlood {
+            to_read: Message::Hello(Hello::new(Role::Windows, WINDOWS_NAME))
+                .encode()
+                .unwrap(),
+            flooding: false,
+            written: Vec::new(),
+            reader: None,
+        }
+    }
+}
+
+impl AsyncRead for PongFlood {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if !self.to_read.is_empty() {
+            let n = self.to_read.len().min(buf.remaining());
+            buf.put_slice(&self.to_read[..n]);
+            self.to_read.drain(..n);
+            return Poll::Ready(Ok(()));
+        }
+        if !self.flooding {
+            self.reader = Some(cx.waker().clone());
+            return Poll::Pending;
+        }
+        let pong = Message::Pong.encode().unwrap();
+        while buf.remaining() >= pong.len() {
+            buf.put_slice(&pong);
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for PongFlood {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        self.written.extend_from_slice(data);
+        let pull = Message::ClipboardPull.encode().unwrap();
+        if !self.flooding && self.written.windows(pull.len()).any(|w| w == pull) {
+            self.flooding = true;
+            if let Some(reader) = self.reader.take() {
+                reader.wake();
+            }
+        }
+        Poll::Ready(Ok(data.len()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
 }
 
 #[tokio::test(start_paused = true)]

@@ -39,8 +39,9 @@ deux agents. Ce document en est la spécification ; en cas d'écart, il fait foi
 1. **Ouverture.** Chaque côté envoie `Hello` puis attend celui de l'autre, avec 5 s de délai. Une
    `version` différente, un `role` qui n'est pas celui attendu, ou (côté Linux) un `name` différent de
   `peer_name` (comparé sans tenir compte de la casse) ferment la connexion avec un message clair dans le journal.
-2. **Vie.** `Ping` toutes les 5 s si rien d'autre n'est passé ; sans aucune trame reçue pendant 15 s,
-   la connexion est tenue pour morte et fermée.
+2. **Vie.** `Ping` toutes les 5 s si rien d'autre n'est passé ; sans aucun octet reçu pendant 15 s,
+   la connexion est tenue pour morte et fermée. Le délai compte en octets, pas en trames complètes :
+   un contenu de 20 Mio sur un Wi-Fi lent peut mettre plus de 15 s à passer.
 3. **Presse-papiers vers Windows.** `ClipboardData` envoyé par Linux, sans réponse. Windows le pose et
    note son numéro de séquence du presse-papiers.
 4. **Presse-papiers vers Linux.** Linux envoie `ClipboardPull`. Windows répond `ClipboardData` si son
@@ -48,7 +49,8 @@ deux agents. Ce document en est la spécification ; en cas d'écart, il fait foi
    marqués comme secrets, sinon `ClipboardUnchanged`. Linux attend la réponse 5 s au plus ; passé ce
    délai, il ferme la connexion et se reconnecte, pour qu'une réponse tardive ne devienne pas un
    `ClipboardData` non sollicité. Une réponse qui arrive alors que Moonlight a repris le focus est
-   ignorée : le presse-papiers Linux reste tel quel.
+   ignorée : le presse-papiers Linux reste tel quel. De même pour la réponse à une demande partie
+   avant que Linux n'envoie un contenu : Windows l'a lue avant de recevoir ce contenu, plus récent.
 5. **Micro.** Windows envoie `MicDemand` à chaque changement d'état, et une fois juste après `Hello`.
    Linux envoie des `MicAudio` tant qu'il est autorisé à le faire, puis `MicStop`.
 

@@ -18,7 +18,7 @@ use crate::wire::{FrameReader, write_message};
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// A `Ping` goes out when nothing else was sent for this long.
 pub const PING_INTERVAL: Duration = Duration::from_secs(5);
-/// Without any frame from the peer for this long, the connection is dead.
+/// Without any byte from the peer for this long, the connection is dead.
 pub const PEER_TIMEOUT: Duration = Duration::from_secs(15);
 /// Longest wait for the answer to a `ClipboardPull`.
 pub const PULL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -70,6 +70,7 @@ where
         last_sent: Instant::now(),
         focused: false,
         pull_deadline: None,
+        pull_stale: false,
         mic_demand: None,
         mic_wanted: false,
     };
@@ -97,8 +98,10 @@ where
         session.push().await?;
     }
 
-    let mut last_received = Instant::now();
+    // Moonlight stopped while a ClipboardPull waits for its answer: close once it is in.
+    let mut stopping = false;
     loop {
+        let silent_at = reader.last_received() + PEER_TIMEOUT;
         // Frames come first: a frame that arrived together with a deadline wins over it.
         let event = tokio::select! {
             biased;
@@ -107,13 +110,22 @@ where
             running = next_value(&mut session.state.moonlight) => Event::Moonlight(running),
             () = sleep_until(session.pull_deadline.unwrap_or_else(Instant::now)),
                 if session.pull_deadline.is_some() => Event::PullTimeout,
-            () = sleep_until(last_received + PEER_TIMEOUT) => Event::PeerSilent,
+            () = sleep_until(silent_at) => Event::PeerSilent,
             () = sleep_until(session.last_sent + PING_INTERVAL) => Event::PingDue,
         };
         match event {
             Event::Frame(frame) => {
-                last_received = Instant::now();
                 session.receive(frame?).await?;
+                if stopping && session.pull_deadline.is_none() {
+                    return Ok(());
+                }
+                // A peer that keeps frames coming never lets the deadline branch run.
+                if session
+                    .pull_deadline
+                    .is_some_and(|deadline| Instant::now() >= deadline)
+                {
+                    return Err(SessionError::PullTimeout);
+                }
             }
             Event::Focus(focused) if focused != session.focused => {
                 session.focused = focused;
@@ -125,10 +137,27 @@ where
                 }
             }
             Event::Focus(_) => {}
-            Event::Moonlight(false) => return Ok(()),
-            Event::Moonlight(true) => {}
+            Event::Moonlight(false) => {
+                // Quitting Moonlight leaves it like losing the focus, which the debounce or
+                // the extension may not have reported yet: fetch the Windows clipboard first.
+                if session.focused {
+                    session.focused = false;
+                    session.update_mic();
+                    session.pull().await?;
+                }
+                if session.pull_deadline.is_none() {
+                    return Ok(());
+                }
+                stopping = true;
+            }
+            Event::Moonlight(true) => stopping = false,
             Event::PullTimeout => return Err(SessionError::PullTimeout),
-            Event::PeerSilent => return Err(SessionError::PeerSilent),
+            Event::PeerSilent => {
+                // Bytes of a frame still incomplete may have come in since `silent_at` was set.
+                if reader.last_received().elapsed() >= PEER_TIMEOUT {
+                    return Err(SessionError::PeerSilent);
+                }
+            }
             Event::PingDue => session.send(Message::Ping).await?,
         }
     }
@@ -160,6 +189,8 @@ struct Session<'a, S, IO> {
     focused: bool,
     /// Set while a `ClipboardPull` waits for its answer.
     pull_deadline: Option<Instant>,
+    /// Content went to Windows after the pending `ClipboardPull`: its answer is older.
+    pull_stale: bool,
     /// The last `MicDemand` from Windows on this connection.
     mic_demand: Option<MicDemand>,
     /// Windows asks for the microphone and Moonlight has the focus.
@@ -200,6 +231,7 @@ impl<S: Shell, IO: AsyncRead + AsyncWrite> Session<'_, S, IO> {
                 if self.pull_deadline.take().is_none() {
                     return Err(SessionError::Unexpected(message.name()));
                 }
+                self.pull_stale = false;
                 info!("Windows clipboard unchanged: Linux keeps its own");
                 Ok(())
             }
@@ -229,6 +261,7 @@ impl<S: Shell, IO: AsyncRead + AsyncWrite> Session<'_, S, IO> {
                     (content.kind_name(), content.len(), content.fingerprint());
                 self.send(Message::ClipboardData(content)).await?;
                 self.state.last_synced = Some(fingerprint);
+                self.pull_stale = self.pull_deadline.is_some();
                 info!("clipboard sent ({kind}, {len} bytes)");
                 Ok(())
             }
@@ -238,7 +271,8 @@ impl<S: Shell, IO: AsyncRead + AsyncWrite> Session<'_, S, IO> {
     /// Moonlight lost the focus: ask Windows for its clipboard.
     async fn pull(&mut self) -> Result<(), SessionError> {
         if self.pull_deadline.is_some() {
-            // The answer to the previous request is still on its way and will do.
+            // The answer to the previous request is still on its way: it will do, unless content
+            // went to Windows since (see `pull_stale`).
             return Ok(());
         }
         self.send(Message::ClipboardPull).await?;
@@ -249,6 +283,14 @@ impl<S: Shell, IO: AsyncRead + AsyncWrite> Session<'_, S, IO> {
     /// Sets the content Windows sent in answer to a `ClipboardPull`.
     async fn set_pulled(&mut self, content: ClipboardContent) {
         let (kind, len) = (content.kind_name(), content.len());
+        if std::mem::take(&mut self.pull_stale) {
+            // Read by Windows before the content Linux sent since: setting it would replace a
+            // newer content on Linux.
+            info!(
+                "clipboard from Windows ignored ({kind}, {len} bytes): older than the content sent since"
+            );
+            return;
+        }
         if self.focused {
             // Back on Windows before the answer arrived: the Linux clipboard stays as it was,
             // so that the content just pushed on entering is not undone.
