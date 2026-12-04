@@ -17,3 +17,8 @@ machines et chiffre le trafic.
 - Les deux machines sur le même réseau Nebula (1.12 ou plus), la machine Linux dans le groupe `linux`.
 - Linux : GNOME 50 sous Wayland, PipeWire (`pw-record`), Moonlight.
 - Windows : Apollo et [VB-Cable](https://vb-audio.com/Cable/).
+
+## Publication
+
+Chaque tag `v*` publie une release GitHub avec `passerelle` (agent Linux, x86_64), `passerelle.exe`
+(agent Windows, x86_64), `passerelle@phvn.shell-extension.zip` (extension GNOME) et `SHA256SUMS`.

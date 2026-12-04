@@ -1,0 +1,12 @@
+[package]
+name = "passerelle"
+description = "passerelle agent for the Linux workstation"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+passerelle-proto = { path = "../proto" }
+
+[lints]
+workspace = true

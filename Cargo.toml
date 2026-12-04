@@ -1,0 +1,14 @@
+[workspace]
+resolver = "3"
+members = ["crates/proto", "crates/linux", "crates/windows"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+repository = "https://github.com/phvn-orga/passerelle"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
