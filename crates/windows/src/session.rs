@@ -13,7 +13,7 @@
 //!   `clipboard not sent: <reason>` (`clipboard unchanged` for an unchanged sequence). A
 //!   [`crate::clipboard::ReadError`] answers `ClipboardUnchanged` too, logged as a warning.
 //! - `MicDemand`: the current demand ([`crate::mic::spawn_watch`]) right after the `Hello`
-//!   exchange, then at each change.
+//!   exchange, then at each change; inactive once the watcher is gone.
 //! - `MicAudio`: while the demand is active, pushed to a [`Playback`] started on the first
 //!   one, and again on the next one once it has ended; otherwise ignored (`docs/protocole.md`).
 //!   The playback stops on `MicStop`, when the demand ends, and when the connection closes.
@@ -99,10 +99,10 @@ where
     };
     peer.check(Role::Linux, None)?;
     info!("connected to the Linux agent {}", peer.name);
-    let current = demand.borrow_and_update().clone();
+    let current = current_demand(&mut demand);
     session.demand_changed(current).await?;
 
-    // False once the watcher is gone: its last demand then stays.
+    // False once the watcher is gone: the demand is then inactive for good.
     let mut watching = true;
     loop {
         let silent_at = reader.last_received() + PEER_TIMEOUT;
@@ -110,12 +110,10 @@ where
         // Frames come next: a frame that arrived together with a deadline wins over it.
         tokio::select! {
             biased;
-            changed = demand.changed(), if watching => match changed {
-                Ok(()) => {
-                    let current = demand.borrow_and_update().clone();
-                    session.demand_changed(current).await?;
-                }
-                Err(_) => watching = false,
+            changed = demand.changed(), if watching => {
+                watching = changed.is_ok();
+                let current = current_demand(&mut demand);
+                session.demand_changed(current).await?;
             },
             frame = reader.read() => match frame {
                 Ok(message) => session.receive(message).await?,
@@ -133,6 +131,19 @@ where
             }
         }
     }
+}
+
+/// The demand to act on: the watcher's latest, or inactive once the watcher is gone. Nothing
+/// sees a demand end without it, and sound leaves Linux only on Windows' demand
+/// (`docs/conception.md`, « Sécurité »).
+fn current_demand(demand: &mut watch::Receiver<MicDemand>) -> MicDemand {
+    if demand.is_closed() {
+        return MicDemand {
+            active: false,
+            process: None,
+        };
+    }
+    demand.borrow_and_update().clone()
 }
 
 struct Session<'a, C, S, IO> {

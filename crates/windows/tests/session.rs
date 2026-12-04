@@ -241,7 +241,7 @@ impl Peer {
 }
 
 /// Starts a session without any microphone demand, and reads its `Hello` without answering
-/// it. The demand watcher is gone: its last demand, none, stays.
+/// it. The demand watcher is gone: the demand is inactive.
 fn start(clipboard: &Arc<FakeClipboard>) -> (Peer, JoinHandle<Result<(), SessionError>>) {
     start_with_mic(clipboard, &Mic::new(no_demand()))
 }
@@ -527,6 +527,39 @@ async fn closing_the_connection_stops_the_playback() {
         mic.speaker.played(),
         [Played::Started, Played::Pushed(frame(1)), Played::Stopped]
     );
+}
+
+/// Nothing sees a demand end once its watcher is gone: the demand ends with it.
+#[tokio::test(start_paused = true)]
+async fn the_demand_ends_with_its_watcher() {
+    let clipboard = Arc::new(FakeClipboard::default());
+    let mic = Mic::new(recording("claude.exe"));
+    let (mut peer, _task) = connect_with_mic(&clipboard, &mic).await;
+    peer.expect().await;
+    peer.send(Message::MicAudio(frame(1))).await;
+    peer.ping_pong().await;
+
+    drop(mic.demand);
+    assert_eq!(peer.expect().await, Message::MicDemand(no_demand()));
+    peer.send(Message::MicAudio(frame(2))).await;
+    peer.ping_pong().await;
+    assert_eq!(
+        mic.speaker.played(),
+        [Played::Started, Played::Pushed(frame(1)), Played::Stopped]
+    );
+}
+
+/// A connection made after the watcher is gone gets no demand, whatever the last one was.
+#[tokio::test(start_paused = true)]
+async fn a_demand_without_watcher_is_inactive_after_hello() {
+    let clipboard = Arc::new(FakeClipboard::default());
+    let mic = Mic::new(recording("claude.exe"));
+    let (mut peer, _task) = start_with_mic(&clipboard, &mic);
+    drop(mic.demand);
+    assert!(matches!(peer.read().await.unwrap(), Message::Hello(_)));
+    peer.send(Message::Hello(Hello::new(Role::Linux, "test-linux")))
+        .await;
+    assert_eq!(peer.read().await.unwrap(), Message::MicDemand(no_demand()));
 }
 
 #[tokio::test(start_paused = true)]

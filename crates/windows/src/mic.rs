@@ -87,7 +87,9 @@ fn watch_loop(capture_device: &str, allowlist: &[String], sender: &watch::Sender
             last_status = Some(status);
         }
         sender.send_if_modified(|current| {
-            if *current == demand {
+            // Only the state is a change (protocole.md): with several allowed processes
+            // recording, the session order may vary and must not resend the demand.
+            if current.active == demand.active {
                 return false;
             }
             match &demand.process {
