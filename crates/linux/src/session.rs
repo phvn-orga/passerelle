@@ -4,13 +4,14 @@ use std::future::pending;
 use std::time::Duration;
 
 use passerelle_proto::{ClipboardContent, Hello, HelloError, Message, MicDemand, Role};
-use tokio::io::{AsyncRead, AsyncWrite, WriteHalf};
+use tokio::io::{AsyncRead, AsyncWrite, ReadHalf, WriteHalf};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until, timeout};
 use tracing::{info, warn};
 
 use crate::agent::State;
 use crate::clipboard;
+use crate::mic::Capture;
 use crate::shell::Shell;
 use crate::wire::{FrameReader, write_message};
 
@@ -73,8 +74,26 @@ where
         pull_stale: false,
         mic_demand: None,
         mic_wanted: false,
+        mic: None,
     };
+    let result = drive(&mut session, &mut reader, on_hello).await;
+    // Whatever ended the connection, the microphone closes with it.
+    if let Some(capture) = session.mic.take() {
+        stop_capture(capture).await;
+        info!("microphone: sending stopped (connection closed)");
+    }
+    result
+}
 
+async fn drive<S, IO>(
+    session: &mut Session<'_, S, IO>,
+    reader: &mut FrameReader<ReadHalf<IO>>,
+    on_hello: impl FnOnce(),
+) -> Result<(), SessionError>
+where
+    S: Shell,
+    IO: AsyncRead + AsyncWrite,
+{
     let hello = Hello::new(Role::Linux, session.state.hostname.clone());
     session.send(Message::Hello(hello)).await?;
     let peer = match timeout(HELLO_TIMEOUT, reader.read()).await {
@@ -112,6 +131,9 @@ where
                 if session.pull_deadline.is_some() => Event::PullTimeout,
             () = sleep_until(silent_at) => Event::PeerSilent,
             () = sleep_until(session.last_sent + PING_INTERVAL) => Event::PingDue,
+            // Last: a capture backlog, on a link slower than the microphone, is always ready
+            // and would otherwise keep the deadlines above from ever running.
+            pcm = next_mic_frame(&mut session.mic) => Event::MicFrame(pcm),
         };
         match event {
             Event::Frame(frame) => {
@@ -129,10 +151,13 @@ where
             }
             Event::Focus(focused) if focused != session.focused => {
                 session.focused = focused;
-                session.update_mic();
                 if focused {
                     session.push().await?;
+                    // After the push: nothing reads the capture while a large content goes out,
+                    // and the backlog would then reach Windows late, all at once.
+                    session.update_mic(false).await?;
                 } else {
+                    session.update_mic(false).await?;
                     session.pull().await?;
                 }
             }
@@ -142,7 +167,7 @@ where
                 // the extension may not have reported yet: fetch the Windows clipboard first.
                 if session.focused {
                     session.focused = false;
-                    session.update_mic();
+                    session.update_mic(false).await?;
                     session.pull().await?;
                 }
                 if session.pull_deadline.is_none() {
@@ -159,6 +184,8 @@ where
                 }
             }
             Event::PingDue => session.send(Message::Ping).await?,
+            Event::MicFrame(Some(pcm)) => session.send(Message::MicAudio(pcm)).await?,
+            Event::MicFrame(None) => session.capture_ended().await?,
         }
     }
 }
@@ -170,6 +197,22 @@ enum Event {
     PullTimeout,
     PeerSilent,
     PingDue,
+    /// The next 20 ms of microphone, or `None` once the capture command closed its output.
+    MicFrame(Option<Vec<u8>>),
+}
+
+/// The next frame of a running capture; never resolves without one. Cancel safe.
+async fn next_mic_frame(mic: &mut Option<Capture>) -> Option<Vec<u8>> {
+    match mic {
+        Some(capture) => capture.next_frame().await,
+        None => pending().await,
+    }
+}
+
+async fn stop_capture(capture: Capture) {
+    if let Err(err) = capture.stop().await {
+        warn!("microphone: cannot wait for the capture command: {err}");
+    }
 }
 
 /// The next value of a state, once it changes. Cancel safe.
@@ -195,6 +238,9 @@ struct Session<'a, S, IO> {
     mic_demand: Option<MicDemand>,
     /// Windows asks for the microphone and Moonlight has the focus.
     mic_wanted: bool,
+    /// The capture command, while it runs. `None` with `mic_wanted` set means it failed: it is
+    /// not started again until the demand or the focus changes.
+    mic: Option<Capture>,
 }
 
 impl<S: Shell, IO: AsyncRead + AsyncWrite> Session<'_, S, IO> {
@@ -217,8 +263,7 @@ impl<S: Shell, IO: AsyncRead + AsyncWrite> Session<'_, S, IO> {
                     "microphone demand from Windows"
                 );
                 self.mic_demand = Some(demand);
-                self.update_mic();
-                Ok(())
+                self.update_mic(true).await
             }
             Message::ClipboardData(content) => {
                 if self.pull_deadline.take().is_none() {
@@ -320,17 +365,67 @@ impl<S: Shell, IO: AsyncRead + AsyncWrite> Session<'_, S, IO> {
         }
     }
 
-    /// The microphone may run only while Windows asks for it and Moonlight has the focus.
-    /// It is not implemented yet: nothing is captured or sent.
-    fn update_mic(&mut self) {
-        let wanted = self.focused && self.mic_demand.as_ref().is_some_and(|demand| demand.active);
-        if wanted != self.mic_wanted {
-            self.mic_wanted = wanted;
-            if wanted {
-                info!(
-                    "microphone requested while Moonlight has the focus: not implemented yet, nothing sent"
-                );
+    /// The microphone runs only while Windows asks for it and Moonlight has the focus.
+    ///
+    /// A capture that failed or ended on its own starts again when the demand or the focus
+    /// changes, or when Windows sends an active demand again (`demand_received`): each retry
+    /// answers a message or a gesture, never a loop.
+    async fn update_mic(&mut self, demand_received: bool) -> Result<(), SessionError> {
+        let demand = self.mic_demand.as_ref().filter(|demand| demand.active);
+        let wanted = self.focused && demand.is_some();
+        let was_wanted = std::mem::replace(&mut self.mic_wanted, wanted);
+        if wanted {
+            if self.mic.is_some() || (was_wanted && !demand_received) {
+                return Ok(());
             }
+            let process = demand
+                .and_then(|demand| demand.process.clone())
+                .unwrap_or_else(|| "-".into());
+            match Capture::start(&self.state.mic_command) {
+                Ok(capture) => {
+                    self.mic = Some(capture);
+                    info!("microphone: sending started (requested by {process})");
+                }
+                Err(err) => {
+                    warn!(
+                        "microphone: cannot start {}: {err}; retried on the next demand or \
+                         focus change",
+                        self.mic_program()
+                    );
+                    self.send(Message::MicStop).await?;
+                }
+            }
+        } else if let Some(capture) = self.mic.take() {
+            stop_capture(capture).await;
+            self.send(Message::MicStop).await?;
+            let reason = if self.focused {
+                "demand ended"
+            } else {
+                "Moonlight lost the focus"
+            };
+            info!("microphone: sending stopped ({reason})");
         }
+        Ok(())
+    }
+
+    /// The capture command closed its output on its own.
+    async fn capture_ended(&mut self) -> Result<(), SessionError> {
+        let Some(capture) = self.mic.take() else {
+            return Ok(());
+        };
+        let status = capture.stop().await;
+        warn!(
+            "microphone: {} ended on its own ({}); restarted on the next demand or focus change",
+            self.mic_program(),
+            match status {
+                Ok(status) => status.to_string(),
+                Err(err) => err.to_string(),
+            }
+        );
+        self.send(Message::MicStop).await
+    }
+
+    fn mic_program(&self) -> &str {
+        self.state.mic_command.first().map_or("-", String::as_str)
     }
 }

@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use passerelle::config::Config;
 use passerelle::dbus::ZbusShell;
 use passerelle::shell::Shell;
-use passerelle::{agent, focus, moonlight};
+use passerelle::{agent, focus, mic, moonlight};
 use tracing::{error, info, warn};
 
 /// Exit status for a configuration error (EX_CONFIG): the systemd unit does not restart on it.
@@ -77,7 +77,17 @@ async fn main() -> ExitCode {
     };
     let focus = focus::spawn_watch(focus_reports, config.moonlight_match.clone(), focused);
     let moonlight = moonlight::spawn_watch(config.moonlight_match.clone());
-    agent::run(config, hostname, shell, focus, moonlight).await;
+    // A current-thread runtime: the microphone command is started from the main thread, which
+    // its PR_SET_PDEATHSIG is tied to (see `mic::Capture::start`).
+    agent::run(
+        config,
+        hostname,
+        shell,
+        focus,
+        moonlight,
+        mic::default_command(),
+    )
+    .await;
     ExitCode::SUCCESS
 }
 

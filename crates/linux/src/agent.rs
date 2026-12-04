@@ -33,6 +33,8 @@ pub struct State<S> {
     pub hostname: String,
     /// Name the Windows agent must announce.
     pub peer_name: String,
+    /// Command that records the microphone to its stdout (see [`crate::mic`]).
+    pub mic_command: Vec<String>,
 }
 
 /// Delay before the next connection: 1 s, 2 s, 4 s... up to 30 s.
@@ -66,6 +68,7 @@ pub async fn run<S: Shell>(
     shell: S,
     focus: watch::Receiver<bool>,
     moonlight: watch::Receiver<bool>,
+    mic_command: Vec<String>,
 ) {
     let mut state = State {
         shell,
@@ -74,6 +77,7 @@ pub async fn run<S: Shell>(
         last_synced: None,
         hostname,
         peer_name: config.peer_name.clone(),
+        mic_command,
     };
     let mut backoff = Backoff::default();
     loop {

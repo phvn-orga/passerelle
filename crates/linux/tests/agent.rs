@@ -3,307 +3,22 @@
 //!
 //! Each test names the line of `docs/recette.md` it stands for, when there is one.
 
-use std::cell::RefCell;
-use std::io::Cursor;
+mod common;
+
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, Once};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use passerelle::agent::{self, State};
-use passerelle::config::Config;
-use passerelle::focus;
+use common::*;
+use passerelle::agent::State;
 use passerelle::session::{self, SessionError};
-use passerelle::shell::{Shell, ShellClipboard, ShellError};
-use passerelle::wire::{FrameReader, write_message};
+use passerelle::shell::ShellClipboard;
 use passerelle_proto::{
     ClipboardContent, Hello, MAX_CONTENT_LEN, Message, MicDemand, PROTOCOL_VERSION, Role,
 };
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
-use tokio::net::TcpListener;
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::sync::{mpsc, watch};
-use tokio::task::JoinHandle;
-use tokio::time::{Instant, sleep, timeout, timeout_at};
-
-const MOONLIGHT: &str = "com.moonlight_stream.Moonlight.desktop|com.moonlight_stream.Moonlight";
-const MOONLIGHT_HOME: &str = "window:7|Moonlight";
-const TERMINAL: &str = "org.gnome.Ptyxis.desktop|org.gnome.Ptyxis";
-const LINUX_NAME: &str = "test-linux";
-/// Windows announces its computer name in uppercase; the configuration has it in lowercase.
-const WINDOWS_NAME: &str = "PAYANGAR-PC";
-/// Long enough for any expected frame, short enough to fail fast on the virtual clock.
-const PATIENCE: Duration = Duration::from_secs(120);
-const SECOND: Duration = Duration::from_secs(1);
-
-// ---------------------------------------------------------------------------------------------
-// Double of the GNOME extension
-
-#[derive(Clone)]
-struct FakeShell(Arc<Mutex<ShellState>>);
-
-struct ShellState {
-    clipboard: ShellClipboard,
-    written: Vec<ClipboardContent>,
-}
-
-impl FakeShell {
-    fn new() -> Self {
-        FakeShell(Arc::new(Mutex::new(ShellState {
-            clipboard: ShellClipboard::Empty,
-            written: Vec::new(),
-        })))
-    }
-
-    /// The user copies something on Linux.
-    fn copy(&self, clipboard: ShellClipboard) {
-        self.0.lock().unwrap().clipboard = clipboard;
-    }
-
-    fn copy_text(&self, text: &str) {
-        self.copy(ShellClipboard::Text(text.as_bytes().to_vec()));
-    }
-
-    fn written(&self) -> Vec<ClipboardContent> {
-        self.0.lock().unwrap().written.clone()
-    }
-}
-
-impl Shell for FakeShell {
-    async fn focused_app(&self) -> Result<String, ShellError> {
-        Ok(String::new())
-    }
-
-    async fn clipboard_read(&self) -> Result<ShellClipboard, ShellError> {
-        Ok(self.0.lock().unwrap().clipboard.clone())
-    }
-
-    async fn clipboard_write(&self, content: &ClipboardContent) -> Result<(), ShellError> {
-        let mut state = self.0.lock().unwrap();
-        state.written.push(content.clone());
-        // Like the real clipboard: what was set is what is read next.
-        state.clipboard = match content {
-            ClipboardContent::Text(text) => ShellClipboard::Text(text.as_bytes().to_vec()),
-            ClipboardContent::Png(png) => ShellClipboard::Png(png.clone()),
-        };
-        Ok(())
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
-// Fake Windows agent
-
-struct FakeWindows {
-    listener: TcpListener,
-}
-
-impl FakeWindows {
-    async fn bind() -> Self {
-        FakeWindows {
-            listener: TcpListener::bind("127.0.0.1:0").await.unwrap(),
-        }
-    }
-
-    /// Accepts a connection and reads the agent's `Hello`, without answering it.
-    async fn accept_raw(&self) -> Peer {
-        let (stream, _) = timeout(PATIENCE, self.listener.accept())
-            .await
-            .expect("the agent did not connect")
-            .unwrap();
-        let (reader, writer) = stream.into_split();
-        let mut peer = Peer {
-            reader: FrameReader::new(reader),
-            writer,
-        };
-        let hello = peer.read().await.expect("connection closed before Hello");
-        assert_eq!(
-            hello,
-            Message::Hello(Hello {
-                version: PROTOCOL_VERSION,
-                role: Role::Linux,
-                name: LINUX_NAME.into(),
-            })
-        );
-        peer
-    }
-
-    /// Accepts a connection and completes the `Hello` exchange.
-    async fn accept(&self) -> Peer {
-        let mut peer = self.accept_raw().await;
-        peer.send(Message::Hello(Hello::new(Role::Windows, WINDOWS_NAME)))
-            .await;
-        peer
-    }
-
-    async fn no_connection_for(&self, duration: Duration) {
-        if let Ok(accepted) = timeout(duration, self.listener.accept()).await {
-            panic!("unexpected connection: {accepted:?}");
-        }
-    }
-}
-
-struct Peer {
-    reader: FrameReader<OwnedReadHalf>,
-    writer: OwnedWriteHalf,
-}
-
-impl Peer {
-    /// The next frame, Ping and Pong included; `None` once the agent closed the connection.
-    async fn read(&mut self) -> Option<Message> {
-        timeout(PATIENCE, self.reader.read())
-            .await
-            .expect("nothing from the agent")
-            .ok()
-    }
-
-    /// The next frame other than Ping and Pong, answering Pings like the Windows agent.
-    async fn recv(&mut self) -> Message {
-        loop {
-            match self.read().await.expect("connection closed") {
-                Message::Ping => self.send(Message::Pong).await,
-                Message::Pong => {}
-                message => return message,
-            }
-        }
-    }
-
-    async fn send(&mut self, message: Message) {
-        write_message(&mut self.writer, &message).await.unwrap();
-    }
-
-    /// Nothing but Ping and Pong from the agent for this long, and the connection stays open.
-    async fn quiet_for(&mut self, duration: Duration) {
-        let deadline = Instant::now() + duration;
-        loop {
-            match timeout_at(deadline, self.reader.read()).await {
-                Err(_) => return,
-                Ok(Ok(Message::Ping)) => self.send(Message::Pong).await,
-                Ok(Ok(Message::Pong)) => {}
-                Ok(other) => panic!("expected nothing, got {other:?}"),
-            }
-        }
-    }
-
-    /// Waits for the agent to close the connection, answering Pings meanwhile.
-    async fn closed(&mut self) {
-        while let Some(message) = self.read().await {
-            match message {
-                Message::Ping => {
-                    let _ = write_message(&mut self.writer, &Message::Pong).await;
-                }
-                Message::Pong => {}
-                other => panic!("expected the connection to close, got {other:?}"),
-            }
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
-// The agent between both
-
-struct Harness {
-    windows: FakeWindows,
-    shell: FakeShell,
-    focus: mpsc::Sender<String>,
-    moonlight: watch::Sender<bool>,
-    agent: JoinHandle<()>,
-}
-
-impl Harness {
-    async fn start() -> Self {
-        Self::start_with(true).await
-    }
-
-    async fn start_with(moonlight_running: bool) -> Self {
-        let windows = FakeWindows::bind().await;
-        let config = Config {
-            peer: "127.0.0.1".into(),
-            peer_name: "payangar-pc".into(),
-            port: windows.listener.local_addr().unwrap().port(),
-            moonlight_match: "moonlight".into(),
-        };
-        let shell = FakeShell::new();
-        let (focus_tx, focus_rx) = mpsc::channel(16);
-        let focus = focus::spawn_watch(focus_rx, config.moonlight_match.clone(), false);
-        let (moonlight_tx, moonlight_rx) = watch::channel(moonlight_running);
-        let agent = tokio::spawn(agent::run(
-            config,
-            LINUX_NAME.into(),
-            shell.clone(),
-            focus,
-            moonlight_rx,
-        ));
-        Harness {
-            windows,
-            shell,
-            focus: focus_tx,
-            moonlight: moonlight_tx,
-            agent,
-        }
-    }
-
-    /// The GNOME extension reports a focus change, without waiting for the debounce.
-    async fn report_focus(&self, app: &str) {
-        self.focus.send(app.into()).await.unwrap();
-    }
-
-    /// A focus change that lasts: past the debounce.
-    async fn focus(&self, app: &str) {
-        self.report_focus(app).await;
-        sleep(focus::DEBOUNCE + Duration::from_millis(10)).await;
-    }
-}
-
-impl Drop for Harness {
-    fn drop(&mut self) {
-        self.agent.abort();
-    }
-}
-
-fn text(text: &str) -> ClipboardContent {
-    ClipboardContent::Text(text.into())
-}
-
-fn png(width: u32, height: u32) -> Vec<u8> {
-    let image = image::RgbaImage::from_pixel(width, height, image::Rgba([200, 100, 50, 255]));
-    let mut out = Cursor::new(Vec::new());
-    image.write_to(&mut out, image::ImageFormat::Png).unwrap();
-    out.into_inner()
-}
-
-/// Starts recording the log lines of the current thread, which runs the test and its agent.
-///
-/// One global subscriber writes each line to its thread's buffer: subscribers set per thread
-/// share tracing's global callsite cache and lose lines when tests run in parallel.
-fn capture_logs() {
-    static INIT: Once = Once::new();
-    struct ThreadLogs;
-    impl std::io::Write for ThreadLogs {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            LOGS.with_borrow_mut(|logs| logs.extend_from_slice(buf));
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    INIT.call_once(|| {
-        tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::DEBUG)
-            .with_writer(|| ThreadLogs)
-            .init();
-    });
-    LOGS.with_borrow_mut(Vec::clear);
-}
-
-thread_local! {
-    static LOGS: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-}
-
-fn logged() -> String {
-    LOGS.with_borrow(|logs| String::from_utf8(logs.clone()).unwrap())
-}
-
+use tokio::sync::watch;
+use tokio::time::{Instant, sleep};
 // ---------------------------------------------------------------------------------------------
 // Connection
 
@@ -713,6 +428,7 @@ fn pull_deadline_holds_against_a_flood_of_frames() {
                 last_synced: None,
                 hostname: LINUX_NAME.into(),
                 peer_name: "payangar-pc".into(),
+                mic_command: vec![NO_MIC.into()],
             };
             tokio::spawn(async move {
                 sleep(Duration::from_millis(50)).await;
@@ -893,20 +609,4 @@ async fn reconnecting_does_not_send_the_same_content_again() {
 
     let mut peer = h.windows.accept().await;
     peer.quiet_for(Duration::from_secs(3)).await;
-}
-
-// ---------------------------------------------------------------------------------------------
-// Microphone, not implemented yet
-
-#[tokio::test(start_paused = true)]
-async fn microphone_demand_is_ignored() {
-    let h = Harness::start().await;
-    let mut peer = h.windows.accept().await;
-    h.focus(MOONLIGHT).await;
-    peer.send(Message::MicDemand(MicDemand {
-        active: true,
-        process: Some("claude.exe".into()),
-    }))
-    .await;
-    peer.quiet_for(Duration::from_secs(20)).await;
 }
