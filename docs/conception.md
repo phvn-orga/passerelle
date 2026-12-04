@@ -176,6 +176,10 @@ allowed_group = "linux"
 mic_allowlist = ["claude.exe"]  # noms de processus, à confirmer à l'installation
 capture_device = "CABLE Output"
 playback_device = "CABLE Input"
+# canal nommé de l'API locale `info` de Nebula (HTTP sur le canal) : l'agent y lit son adresse Nebula
+# et l'identité de chaque appelant. Nebula n'a pas de chemin par défaut pour cette API : la valeur
+# doit être celle de `local_api.info.socket` dans la configuration de Nebula.
+nebula_info_pipe = '\\.\pipe\ProtectedPrefix\Administrators\nebula-info'  # valeur par défaut
 ```
 
 ## Installation et démarrage
@@ -200,6 +204,18 @@ Chaque agent journalise ses décisions sans jamais écrire un contenu : « press
 permet de comprendre un copier-coller qui n'a pas fait ce qu'on attendait. Les messages sont en
 anglais, comme les textes d'erreur de `passerelle-proto` : `clipboard sent (text, 42 bytes)`,
 `clipboard not sent: secret`, `clipboard not sent: too large`.
+
+Sous Windows, l'agent n'a ni fenêtre ni console : il écrit dans le journal d'événements, journal
+Application, source `passerelle`. L'installation enregistre cette source une fois, en administrateur,
+avec `passerelle.exe --register-event-source` lancé depuis le chemin définitif de l'exécutable, qui
+devient le fichier de messages de la source. Comme l'exécutable est sans console, elle le lance avec
+`Start-Process -Verb RunAs -Wait -PassThru` et vérifie son code de sortie. Sans cet enregistrement,
+l'agent tourne et journalise quand même, mais l'Observateur d'événements n'affiche pas le texte, qui
+reste dans les données de l'événement. On lit le journal dans l'Observateur d'événements (Journaux
+Windows > Application, source `passerelle`) ou avec
+`Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'passerelle' } -MaxEvents 50`.
+Pour le développement, `--stderr` envoie les journaux sur la sortie d'erreur, visible seulement
+redirigée (`2>&1`).
 
 ## Marqueurs de secret
 

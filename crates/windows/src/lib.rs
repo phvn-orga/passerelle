@@ -1,0 +1,23 @@
+//! The passerelle agent for the Windows PC, as described in `docs/conception.md`: listens on
+//! the PC's Nebula address, accepts only the Nebula group configured, and serves the
+//! clipboard to the Linux agent. The microphone is not implemented yet.
+//!
+//! Everything here only exists on Windows: elsewhere the library is empty and the binary a
+//! stub, so that `cargo test --workspace` on Linux compiles nothing Windows-specific.
+
+#[cfg(windows)]
+pub mod clipboard;
+#[cfg(windows)]
+pub mod config;
+#[cfg(windows)]
+pub mod instance;
+#[cfg(windows)]
+pub mod logging;
+#[cfg(windows)]
+pub mod nebula;
+#[cfg(windows)]
+pub mod server;
+#[cfg(windows)]
+pub mod session;
+#[cfg(windows)]
+pub mod wire;
