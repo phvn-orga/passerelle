@@ -1,0 +1,8 @@
+{
+  "uuid": "passerelle@phvn",
+  "name": "passerelle",
+  "description": "Exposes the focused window and the clipboard on D-Bus, the clipboard to the passerelle agent only.",
+  "shell-version": ["50"],
+  "settings-schema": "org.gnome.shell.extensions.passerelle",
+  "url": "https://github.com/phvn-orga/passerelle"
+}
