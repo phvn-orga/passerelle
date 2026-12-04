@@ -43,7 +43,8 @@ agent passerelle (service systemd de l'utilisateur)        · joue le son reçu 
 ```
 
 - **Linux appelle, Windows écoute.** Le poste Linux n'ouvre aucun port. L'agent Linux ouvre la connexion
-  quand un processus Moonlight existe, la referme quand il n'y en a plus, et se reconnecte avec un
+  quand un processus Moonlight existe, la referme quand il n'y en a plus (après avoir récupéré le
+  presse-papiers de Windows si Moonlight avait le focus), et se reconnecte avec un
   délai croissant (1 s, 2 s, 4 s… jusqu'à 30 s) quand elle tombe.
 - **Un seul flux TCP** porte tout (messages de contrôle, presse-papiers, audio). Le protocole est décrit
   dans [protocole.md](protocole.md) et implémenté une seule fois, dans la caisse `passerelle-proto`,
@@ -122,10 +123,11 @@ récent n'est perdu.
 
 ### Délais
 
-Le contenu est poussé dès que Moonlight prend le focus. Un texte arrive en quelques millisecondes ; une
-grosse image peut prendre une à deux secondes sur Wi-Fi. Coller tout de suite après être entré peut
-donc, pour une grosse image, coller l'ancien contenu : c'est la seule limite connue, et elle est
-acceptée.
+Le contenu est poussé dès que Moonlight prend le focus, ou dès que la connexion s'établit si Moonlight a
+déjà le focus (Moonlight vient d'être lancé, ou le réseau revient) : l'empreinte évite de renvoyer ce que
+Windows a déjà. Un texte arrive en quelques millisecondes ; une grosse image peut prendre une à deux
+secondes sur Wi-Fi. Coller tout de suite après être entré peut donc, pour une grosse image, coller
+l'ancien contenu : c'est la seule limite connue, et elle est acceptée.
 
 ## Micro
 
@@ -154,7 +156,7 @@ Rien de personnel dans le dépôt : tout vit dans un fichier par machine, posé 
 peer = "10.42.0.3"        # adresse Nebula du PC Windows
 peer_name = "payangar-pc" # nom attendu dans son Hello
 port = 47210
-moonlight_match = "moonlight"   # sous-chaîne de l'identifiant de fenêtre ou de la classe
+moonlight_match = "moonlight"   # sous-chaîne de l'identifiant de fenêtre ou de la classe, et du nom de processus
 ```
 
 L'extension GNOME lit le chemin de l'agent dans la clé GSettings `agent-path` du schéma
@@ -190,7 +192,9 @@ playback_device = "CABLE Input"
 
 Chaque agent journalise ses décisions sans jamais écrire un contenu : « presse-papiers envoyé (texte,
 42 octets) », « ignoré (secret) », « micro : demande de claude.exe, envoi démarré ». C'est ce qui
-permet de comprendre un copier-coller qui n'a pas fait ce qu'on attendait.
+permet de comprendre un copier-coller qui n'a pas fait ce qu'on attendait. Les messages sont en
+anglais, comme les textes d'erreur de `passerelle-proto` : `clipboard sent (text, 42 bytes)`,
+`clipboard not sent: secret`, `clipboard not sent: too large`.
 
 ## Marqueurs de secret
 

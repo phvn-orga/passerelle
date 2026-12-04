@@ -21,6 +21,7 @@ jobs:
       - run: |
           mkdir dist
           cp target/release/passerelle dist/passerelle
+          cp crates/linux/passerelle.service dist/passerelle.service
           # The extension directory may still be empty: build the zip with
           # Python, which writes an empty archive where `zip` would refuse.
           python3 - <<'PY'

@@ -1,0 +1,17 @@
+# User unit of the passerelle Linux agent. Installed by the dotfiles into
+# ~/.config/systemd/user/, with the agent at ~/.local/bin/passerelle: the GNOME
+# extension only answers the executable at that path.
+[Unit]
+Description=passerelle: clipboard between this workstation and the Windows PC
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/passerelle
+Restart=on-failure
+RestartSec=5
+# 78 is a configuration error: restarting would not fix it.
+RestartPreventExitStatus=78
+
+[Install]
+WantedBy=graphical-session.target
