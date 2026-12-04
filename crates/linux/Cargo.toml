@@ -6,7 +6,18 @@ edition.workspace = true
 repository.workspace = true
 
 [dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 passerelle-proto = { path = "../proto" }
+serde = { version = "1.0.229", features = ["derive"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["rt", "macros", "net", "io-util", "time", "sync"] }
+toml = "1.2.3"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
+zbus = { version = "6.6.0", default-features = false, features = ["tokio", "proxy"] }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["test-util", "rt", "macros"] }
