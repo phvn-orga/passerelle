@@ -3,6 +3,8 @@
 
 // Same order as St.Clipboard.get_text().
 const TEXT_MIMETYPES = ['text/plain;charset=utf-8', 'UTF8_STRING', 'text/plain', 'STRING'];
+// The X11 type that holds Latin-1 rather than UTF-8.
+const LATIN1_MIMETYPE = 'STRING';
 const PNG_MIMETYPE = 'image/png';
 // Set to "secret" by KeePassXC and Bitwarden.
 const SECRET_HINT = 'x-kde-passwordManagerHint';
@@ -29,8 +31,31 @@ export async function readClipboard(mimetypes, fetch) {
             return {kind, data: null, secret: true};
     }
 
-    const data = mimetype === null ? null : await fetch(mimetype);
+    let data = mimetype === null ? null : await fetch(mimetype);
+    if (data !== null && mimetype === LATIN1_MIMETYPE)
+        data = new TextEncoder().encode(new TextDecoder('latin1').decode(data));
     return data === null
         ? {kind: 'none', data: null, secret: false}
         : {kind, data, secret: false};
+}
+
+/**
+ * readClipboard, read again when the clipboard changed owner meanwhile: the
+ * secret hint and the content are two transfers, and a copy made between
+ * them would pair one owner's hint with another owner's content. Gives
+ * "none" when the clipboard does not hold still.
+ *
+ * @param {() => string[]} mimetypes types offered by the current owner
+ * @param {(mimetype: string) => Promise<?Uint8Array>} fetch as for readClipboard
+ * @param {() => number} generation changes whenever the owner changes
+ * @returns {Promise<{kind: string, data: ?Uint8Array, secret: boolean}>}
+ */
+export async function readStableClipboard(mimetypes, fetch, generation) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const before = generation();
+        const result = await readClipboard(mimetypes(), fetch);
+        if (generation() === before)
+            return result;
+    }
+    return {kind: 'none', data: null, secret: false};
 }

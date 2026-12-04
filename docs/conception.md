@@ -209,7 +209,8 @@ Vérifiés dans le code des gestionnaires le 2026-12-04.
 Bitwarden ne pose que les deux formats DWORD : il faut donc les lire tous, pas seulement le premier.
 
 **Sous Linux**, un contenu est secret s'il propose le type `x-kde-passwordManagerHint` avec le contenu
-`secret`. KeePassXC le pose, et Bitwarden aussi (sous X11 comme sous Wayland). **Limite connue** :
+`secret`, ou s'il propose ce type sans qu'on puisse le lire. KeePassXC le pose, et Bitwarden aussi
+(sous X11 comme sous Wayland). **Limite connue** :
 quand Bitwarden passe par le portail de bureau GNOME, ce qu'il ne fait qu'en repli si sa méthode
 habituelle échoue, il ne peut pas poser ce type, et la copie n'est alors pas reconnue comme secrète.
 

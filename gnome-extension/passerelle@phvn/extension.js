@@ -3,12 +3,13 @@
 // methods answer the passerelle agent only. Nothing read or written is logged.
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
+import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import {isAgent} from './caller.js';
-import {readClipboard} from './clipboard.js';
+import {readStableClipboard} from './clipboard.js';
 
 const IFACE = `<node>
   <interface name="dev.phvn.Passerelle">
@@ -47,11 +48,18 @@ export default class Passerelle extends Extension {
         this._dbus.export(Gio.DBus.session, '/dev/phvn/Passerelle');
         this._focusId = global.display.connect('notify::focus-window', () =>
             this._dbus.emit_signal('FocusChanged', new GLib.Variant('(s)', [this.FocusedApp()])));
+        this._clipboardGeneration = 0;
+        this._selectionId = global.display.get_selection().connect('owner-changed', (_selection, type) => {
+            if (type === Meta.SelectionType.SELECTION_CLIPBOARD)
+                this._clipboardGeneration++;
+        });
     }
 
     disable() {
         global.display.disconnect(this._focusId);
         this._focusId = 0;
+        global.display.get_selection().disconnect(this._selectionId);
+        this._selectionId = 0;
         this._dbus.unexport();
         this._dbus = null;
         this._settings = null;
@@ -71,8 +79,9 @@ export default class Passerelle extends Extension {
             return;
 
         const clipboard = St.Clipboard.get_default();
-        const {kind, data, secret} = await readClipboard(
-            clipboard.get_mimetypes(St.ClipboardType.CLIPBOARD), fetchClipboard);
+        const {kind, data, secret} = await readStableClipboard(
+            () => clipboard.get_mimetypes(St.ClipboardType.CLIPBOARD), fetchClipboard,
+            () => this._clipboardGeneration);
         invocation.return_value(new GLib.Variant('(sayb)', [kind, data ?? new Uint8Array(), secret]));
     }
 
