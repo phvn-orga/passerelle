@@ -199,6 +199,43 @@ async fn refused_caller_leaves_the_current_connection_alone() {
     assert!(!server.is_finished());
 }
 
+#[tokio::test]
+async fn older_connection_checked_last_does_not_replace_the_newer_one() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(serve(
+        listener,
+        SlowFirstCheck(Mutex::new(true)),
+        "linux".into(),
+        Arc::new(NoClipboard),
+        WINDOWS_NAME.into(),
+    ));
+    let mut older = Client::connect(addr).await;
+    // Let the server accept `older` first, so that its check is the slow one.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut newer = Client::connect(addr).await;
+    newer.hello().await;
+    older.expect_closed().await;
+    newer.send(Message::Ping).await;
+    assert_eq!(newer.read().await.unwrap(), Message::Pong);
+    assert!(!server.is_finished());
+}
+
+/// Answers `linux` for everyone, the first caller after a delay.
+struct SlowFirstCheck(Mutex<bool>);
+
+impl Identities for SlowFirstCheck {
+    async fn identity_of(&self, addr: IpAddr) -> Result<Identity, NebulaError> {
+        let first = std::mem::replace(&mut *self.0.lock().unwrap(), false);
+        if first {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        FakeIdentities::with_groups(&["linux"])
+            .identity_of(addr)
+            .await
+    }
+}
+
 /// Lets a test change the answers while the server owns the double.
 struct SharedIdentities(Arc<FakeIdentities>);
 

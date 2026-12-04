@@ -7,7 +7,8 @@
 //! `connection from <ip> refused: group <group> missing` / `...: <nebula error>`.
 //!
 //! One connection at a time: an accepted connection replaces the current one, whose task is
-//! aborted (its stream closes).
+//! aborted (its stream closes). Checks may finish out of order: the connection accepted last
+//! wins.
 
 use std::future::Future;
 use std::io;
@@ -80,13 +81,15 @@ where
         allowed_group,
         clipboard,
         name,
-        current: Mutex::new(None),
+        current: Mutex::new(Current::default()),
     });
+    let mut accepted: u64 = 0;
     loop {
         match listener.accept().await {
             // Checked in its own task: a slow `info` API does not hold up other callers.
             Ok((stream, peer)) => {
-                tokio::spawn(Arc::clone(&shared).handle(stream, peer.ip()));
+                accepted += 1;
+                tokio::spawn(Arc::clone(&shared).handle(stream, peer.ip(), accepted));
             }
             // Failures of one pending connection, not of the listener.
             Err(err)
@@ -99,7 +102,15 @@ where
             {
                 warn!("connection lost while accepting it: {err}");
             }
-            Err(err) => return err,
+            Err(err) => {
+                // The next listener starts afresh: no session of this one may outlive it.
+                let mut current = shared.lock_current();
+                current.stopped = true;
+                if let Some(session) = current.session.take() {
+                    session.abort();
+                }
+                return err;
+            }
         }
     }
 }
@@ -109,20 +120,41 @@ struct Shared<I, C> {
     allowed_group: String,
     clipboard: Arc<C>,
     name: String,
-    /// The session of the connection accepted last.
-    current: Mutex<Option<AbortHandle>>,
+    current: Mutex<Current>,
+}
+
+/// The session running, if any.
+#[derive(Default)]
+struct Current {
+    /// Accept order of the connection behind `session`: checks can finish out of order, and
+    /// an older connection must not replace a newer one.
+    order: u64,
+    session: Option<AbortHandle>,
+    /// [`serve`] has returned: no session starts any more.
+    stopped: bool,
 }
 
 impl<I: Identities, C: Clipboard> Shared<I, C> {
+    fn lock_current(&self) -> std::sync::MutexGuard<'_, Current> {
+        self.current
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// Checks the caller, then runs its session in place of the current one. A refused caller
-    /// leaves the current session alone.
-    async fn handle(self: Arc<Self>, stream: TcpStream, caller: IpAddr) {
+    /// leaves the current session alone, and so does a caller accepted before it.
+    async fn handle(self: Arc<Self>, stream: TcpStream, caller: IpAddr, order: u64) {
         match check_caller(&self.identities, caller, &self.allowed_group).await {
             Ok(identity) => info!("connection from {caller} accepted ({})", identity.name),
             Err(refusal) => {
                 info!("connection from {caller} refused: {refusal}");
                 return;
             }
+        }
+        let mut current = self.lock_current();
+        if current.stopped || current.order > order {
+            info!("connection from {caller} closed: a newer connection is served");
+            return;
         }
         let shared = Arc::clone(&self);
         let task = tokio::spawn(async move {
@@ -131,11 +163,9 @@ impl<I: Identities, C: Clipboard> Shared<I, C> {
                 Err(err) => warn!("connection from {caller} closed: {err}"),
             }
         });
-        let previous = self
-            .current
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .replace(task.abort_handle());
+        current.order = order;
+        let previous = current.session.replace(task.abort_handle());
+        drop(current);
         if let Some(previous) = previous.filter(|previous| !previous.is_finished()) {
             previous.abort();
             info!("previous connection closed: replaced by the connection from {caller}");

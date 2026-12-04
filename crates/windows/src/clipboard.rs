@@ -19,7 +19,7 @@ use std::fmt;
 use std::future::Future;
 use std::io::Cursor;
 use std::num::NonZeroU32;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use clipboard_win::formats::{CF_DIB, CF_DIBV5, CF_UNICODETEXT};
 use clipboard_win::options::NoClear;
@@ -329,31 +329,35 @@ fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
 /// The real clipboard of the user's session.
 #[derive(Debug, Default)]
 pub struct WindowsClipboard {
-    /// Sequence number recorded right after the last content set.
-    last_set: Mutex<Option<u32>>,
+    /// Sequence number recorded right after the last content set. Shared with the blocking
+    /// job, which records it itself: a session aborted while the job runs must not lose it.
+    last_set: Arc<Mutex<Option<u32>>>,
 }
 
 impl WindowsClipboard {
     pub fn new() -> Self {
         WindowsClipboard::default()
     }
+}
 
-    fn last_set(&self) -> MutexGuard<'_, Option<u32>> {
-        self.last_set.lock().unwrap_or_else(PoisonError::into_inner)
-    }
+fn lock(last_set: &Mutex<Option<u32>>) -> MutexGuard<'_, Option<u32>> {
+    last_set.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Clipboard for WindowsClipboard {
     async fn set(&self, content: ClipboardContent) -> Result<(), SetError> {
-        let sequence = tokio::task::spawn_blocking(move || set_blocking(content))
-            .await
-            .map_err(|err| SetError::Unavailable(format!("clipboard task failed: {err}")))??;
-        *self.last_set() = Some(sequence);
-        Ok(())
+        let last_set = Arc::clone(&self.last_set);
+        tokio::task::spawn_blocking(move || {
+            let sequence = set_blocking(content)?;
+            *lock(&last_set) = Some(sequence);
+            Ok(())
+        })
+        .await
+        .map_err(|err| SetError::Unavailable(format!("clipboard task failed: {err}")))?
     }
 
     async fn pull(&self) -> Result<Pull, ReadError> {
-        let last_set = *self.last_set();
+        let last_set = *lock(&self.last_set);
         tokio::task::spawn_blocking(move || {
             read_blocking(last_set).map(|snapshot| answer_pull(snapshot, last_set))
         })
