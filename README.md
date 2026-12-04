@@ -20,5 +20,6 @@ machines et chiffre le trafic.
 
 ## Publication
 
-Chaque tag `v*` publie une release GitHub avec `passerelle` (agent Linux, x86_64), `passerelle.exe`
-(agent Windows, x86_64), `passerelle@phvn.shell-extension.zip` (extension GNOME) et `SHA256SUMS`.
+Chaque tag `v*` publie une release GitHub avec `passerelle` (agent Linux, x86_64),
+`passerelle.service` (son service systemd utilisateur), `passerelle.exe` (agent Windows, x86_64),
+`passerelle@phvn.shell-extension.zip` (extension GNOME) et `SHA256SUMS`.
