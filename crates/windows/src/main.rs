@@ -4,15 +4,18 @@
 //! dependencies only exist on Windows: elsewhere it builds to a stub, so that
 //! `cargo test --workspace` on Linux compiles nothing Windows-specific.
 
+#[cfg(windows)]
 fn main() {
-    if cfg!(windows) {
-        eprintln!(
-            "passerelle {} (protocol {}): agent not implemented yet",
-            env!("CARGO_PKG_VERSION"),
-            passerelle_proto::PROTOCOL_VERSION
-        );
-    } else {
-        eprintln!("passerelle-windows only runs on Windows");
-    }
+    eprintln!(
+        "passerelle {} (protocol {}): agent not implemented yet",
+        env!("CARGO_PKG_VERSION"),
+        passerelle_proto::PROTOCOL_VERSION
+    );
+    std::process::exit(1);
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("passerelle-windows only runs on Windows");
     std::process::exit(1);
 }

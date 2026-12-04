@@ -38,7 +38,7 @@ deux agents. Ce document en est la spécification ; en cas d'écart, il fait foi
 
 1. **Ouverture.** Chaque côté envoie `Hello` puis attend celui de l'autre, avec 5 s de délai. Une
    `version` différente, un `role` qui n'est pas celui attendu, ou (côté Linux) un `name` différent de
-  `peer_name` ferment la connexion avec un message clair dans le journal.
+  `peer_name` (comparé sans tenir compte de la casse) ferment la connexion avec un message clair dans le journal.
 2. **Vie.** `Ping` toutes les 5 s si rien d'autre n'est passé ; sans aucune trame reçue pendant 15 s,
    la connexion est tenue pour morte et fermée.
 3. **Presse-papiers vers Windows.** `ClipboardData` envoyé par Linux, sans réponse. Windows le pose et

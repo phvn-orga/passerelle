@@ -207,6 +207,7 @@ fn hello_checks() {
     let hello = Hello::new(Role::Windows, "payangar-pc");
     assert_eq!(hello.check(Role::Windows, Some("payangar-pc")), Ok(()));
     assert_eq!(hello.check(Role::Windows, None), Ok(()));
+    assert_eq!(hello.check(Role::Windows, Some("PAYANGAR-PC")), Ok(()));
     assert!(matches!(
         hello.check(Role::Linux, None),
         Err(HelloError::Role { .. })
@@ -229,6 +230,26 @@ fn hello_checks() {
 fn text_normalization() {
     assert_eq!(normalize_text("a\r\nb\rc\nd"), "a\nb\nc\nd");
     assert_eq!(to_crlf("a\nb\r\nc"), "a\r\nb\r\nc");
+}
+
+#[test]
+fn text_goes_on_the_wire_with_lf() {
+    let bytes = Message::ClipboardData(ClipboardContent::Text("a\r\nb\rc".into()))
+        .encode()
+        .unwrap();
+    assert_eq!(&bytes[6..], b"a\nb\nc");
+}
+
+#[test]
+fn hello_from_another_version_says_so_even_when_unreadable() {
+    let payload = br#"{"version":2,"role":"linux","hostname":"x"}"#;
+    match read(frame(message_type::HELLO, payload)) {
+        Err(Error::InvalidPayload { message, reason }) => {
+            assert_eq!(message, "Hello");
+            assert!(reason.contains("version 2"), "{reason}");
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]

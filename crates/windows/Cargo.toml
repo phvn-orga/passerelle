@@ -9,12 +9,10 @@ repository.workspace = true
 # with the Linux agent in `target/` when the workspace builds on Linux. The
 # release publishes it as `passerelle.exe`.
 
-[dependencies]
-passerelle-proto = { path = "../proto" }
-
-# Windows-only dependencies go under this table, so that the crate stays an
-# empty stub on other targets and `cargo test --workspace` on Linux pulls none.
+# Every dependency goes under this table, so that the crate stays an empty
+# stub on other targets and `cargo test --workspace` on Linux pulls none.
 [target.'cfg(windows)'.dependencies]
+passerelle-proto = { path = "../proto" }
 
 [lints]
 workspace = true

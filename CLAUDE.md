@@ -33,7 +33,7 @@ décode avec `Message::decode` et envoie `Message::encode`.
 
 ## Tests
 
-- `cargo test --workspace` sur Linux (exclut l'agent Windows), `cargo test -p passerelle-windows` sur
-  Windows.
+- `cargo test --workspace` sur Linux (l'agent Windows s'y réduit à un binaire vide),
+  `cargo test -p passerelle-windows` sur Windows.
 - Les tests de l'agent Linux remplacent l'extension GNOME et `pw-record` par des doubles ; l'essai réel
   se fait sur la machine, avec la liste de `docs/recette.md`.

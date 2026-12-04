@@ -13,6 +13,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      # The binaries print the crate version: refuse a tag that does not match it.
+      - run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "passerelle") | .version')
+          test "${GITHUB_REF_NAME#v}" = "$version" || { echo "tag $GITHUB_REF_NAME does not match crate version $version"; exit 1; }
       - run: cargo build --release --locked -p passerelle
       - run: |
           mkdir dist
@@ -37,7 +41,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      # Link the C runtime statically: the PC may not have the VC++ redistributable.
       - run: cargo build --release --locked -p passerelle-windows
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
       - run: |
           mkdir dist
           copy target\release\passerelle-windows.exe dist\passerelle.exe

@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ClipboardContent, Error, MAX_CONTENT_LEN, MAX_FRAME_LEN, MIC_FRAME_BYTES, PROTOCOL_VERSION,
+    normalize_text,
 };
 
 /// Message type bytes, as listed in `docs/protocole.md`.
@@ -57,6 +58,7 @@ impl Hello {
     }
 
     /// Checks the peer's `Hello`: same version, expected role and, when given, expected name.
+    /// Host names compare without case: Windows reports its computer name in uppercase.
     pub fn check(
         &self,
         expected_role: Role,
@@ -75,7 +77,7 @@ impl Hello {
             });
         }
         if let Some(expected) = expected_name
-            && self.name != expected
+            && !self.name.eq_ignore_ascii_case(expected)
         {
             return Err(HelloError::Name {
                 expected: expected.to_owned(),
@@ -165,7 +167,13 @@ impl Message {
             Message::MicAudio(pcm) => frame.extend_from_slice(pcm),
             Message::ClipboardData(content) => {
                 frame.push(content.kind_byte());
-                frame.extend_from_slice(content.bytes());
+                match content {
+                    // The spec puts text on the wire with LF line endings, whatever the sender passed.
+                    ClipboardContent::Text(text) => {
+                        frame.extend_from_slice(normalize_text(text).as_bytes())
+                    }
+                    ClipboardContent::Png(png) => frame.extend_from_slice(png),
+                }
             }
             Message::Ping
             | Message::Pong
@@ -184,7 +192,25 @@ impl Message {
     /// Decodes a frame body: its type byte and its payload.
     pub fn decode(type_byte: u8, payload: &[u8]) -> Result<Message, Error> {
         let message = match type_byte {
-            t::HELLO => Message::Hello(from_json("Hello", payload)?),
+            t::HELLO => Message::Hello(from_json("Hello", payload).map_err(|err| {
+                // A peer on another version may have changed the Hello shape: say so
+                // rather than reporting an unreadable payload.
+                match serde_json::from_slice::<serde_json::Value>(payload)
+                    .ok()
+                    .and_then(|value| value.get("version")?.as_u64())
+                {
+                    Some(theirs) if theirs != u64::from(PROTOCOL_VERSION) => {
+                        Error::InvalidPayload {
+                            message: "Hello",
+                            reason: format!(
+                                "peer speaks protocol version {theirs}, this agent speaks \
+                                 {PROTOCOL_VERSION}: update both agents"
+                            ),
+                        }
+                    }
+                    _ => err,
+                }
+            })?),
             t::PING => empty(payload, Message::Ping)?,
             t::PONG => empty(payload, Message::Pong)?,
             t::MIC_DEMAND => Message::MicDemand(from_json("MicDemand", payload)?),
