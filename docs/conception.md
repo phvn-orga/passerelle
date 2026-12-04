@@ -157,6 +157,10 @@ port = 47210
 moonlight_match = "moonlight"   # sous-chaîne de l'identifiant de fenêtre ou de la classe
 ```
 
+L'extension GNOME lit le chemin de l'agent dans la clé GSettings `agent-path` du schéma
+`org.gnome.shell.extensions.passerelle`, par défaut `~/.local/bin/passerelle` : seul un processus qui
+exécute ce fichier peut lire ou écrire le presse-papiers.
+
 `%APPDATA%\passerelle\config.toml` (Windows) :
 
 ```toml

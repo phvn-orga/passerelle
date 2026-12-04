@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- After editing, regenerate the committed gschemas.compiled:
+     glib-compile-schemas --strict gnome-extension/passerelle@phvn/schemas -->
+<schemalist>
+  <schema id="org.gnome.shell.extensions.passerelle" path="/org/gnome/shell/extensions/passerelle/">
+    <key name="agent-path" type="s">
+      <default>'~/.local/bin/passerelle'</default>
+      <summary>Path of the passerelle agent executable</summary>
+      <description>Only a process running this executable may read or write the clipboard. A leading ~/ stands for the home directory.</description>
+    </key>
+  </schema>
+</schemalist>
