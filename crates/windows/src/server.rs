@@ -15,12 +15,15 @@ use std::io;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
+use passerelle_proto::MicDemand;
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tracing::{info, warn};
 
 use crate::clipboard::Clipboard;
 use crate::nebula::{Identity, InfoApi, NebulaError};
+use crate::playback::Speaker;
 use crate::session;
 
 /// Who is behind a Nebula address. [`InfoApi`] in the agent, a double in session tests.
@@ -64,22 +67,28 @@ pub async fn check_caller<I: Identities>(
 }
 
 /// Accepts connections forever, each checked then run by [`crate::session::run`], the newest
-/// replacing the current one. Returns only if `accept` fails for good.
-pub async fn serve<I, C>(
+/// replacing the current one. Returns only if `accept` fails for good. Each session gets its
+/// own receiver of `demand`.
+pub async fn serve<I, C, S>(
     listener: TcpListener,
     identities: I,
     allowed_group: String,
     clipboard: Arc<C>,
+    speaker: Arc<S>,
+    demand: watch::Receiver<MicDemand>,
     name: String,
 ) -> io::Error
 where
     I: Identities,
     C: Clipboard,
+    S: Speaker,
 {
     let shared = Arc::new(Shared {
         identities,
         allowed_group,
         clipboard,
+        speaker,
+        demand,
         name,
         current: Mutex::new(Current::default()),
     });
@@ -115,10 +124,12 @@ where
     }
 }
 
-struct Shared<I, C> {
+struct Shared<I, C, S> {
     identities: I,
     allowed_group: String,
     clipboard: Arc<C>,
+    speaker: Arc<S>,
+    demand: watch::Receiver<MicDemand>,
     name: String,
     current: Mutex<Current>,
 }
@@ -134,7 +145,7 @@ struct Current {
     stopped: bool,
 }
 
-impl<I: Identities, C: Clipboard> Shared<I, C> {
+impl<I: Identities, C: Clipboard, S: Speaker> Shared<I, C, S> {
     fn lock_current(&self) -> std::sync::MutexGuard<'_, Current> {
         self.current
             .lock()
@@ -157,8 +168,16 @@ impl<I: Identities, C: Clipboard> Shared<I, C> {
             return;
         }
         let shared = Arc::clone(&self);
+        let demand = self.demand.clone();
         let task = tokio::spawn(async move {
-            match session::run(stream, &*shared.clipboard, &shared.name).await {
+            let session = session::run(
+                stream,
+                &*shared.clipboard,
+                &*shared.speaker,
+                demand,
+                &shared.name,
+            );
+            match session.await {
                 Ok(()) => info!("connection from {caller} closed by the Linux agent"),
                 Err(err) => warn!("connection from {caller} closed: {err}"),
             }

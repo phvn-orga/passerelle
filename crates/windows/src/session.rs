@@ -12,19 +12,25 @@
 //!   `clipboard sent (<kind>, <n> bytes)`, or `ClipboardUnchanged` and logged
 //!   `clipboard not sent: <reason>` (`clipboard unchanged` for an unchanged sequence). A
 //!   [`crate::clipboard::ReadError`] answers `ClipboardUnchanged` too, logged as a warning.
-//! - `MicAudio`, `MicStop`: ignored (no microphone demand exists yet).
+//! - `MicDemand`: the current demand ([`crate::mic::spawn_watch`]) right after the `Hello`
+//!   exchange, then at each change.
+//! - `MicAudio`: while the demand is active, pushed to a [`Playback`] started on the first
+//!   one, and again on the next one once it has ended; otherwise ignored (`docs/protocole.md`).
+//!   The playback stops on `MicStop`, when the demand ends, and when the connection closes.
 //! - `Hello` again, `MicDemand`, `ClipboardUnchanged`: Linux never sends them, the
 //!   connection closes ([`SessionError::Unexpected`]).
 //! - Windows never sends `ClipboardData` on its own.
 
 use std::time::Duration;
 
-use passerelle_proto::{ClipboardContent, Hello, HelloError, Message, Role};
+use passerelle_proto::{ClipboardContent, Hello, HelloError, Message, MicDemand, Role};
 use tokio::io::{AsyncRead, AsyncWrite, WriteHalf};
+use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until, timeout};
 use tracing::{info, warn};
 
 use crate::clipboard::{Clipboard, NotSent, Pull};
+use crate::playback::{Playback, Speaker};
 use crate::wire::{FrameReader, write_message};
 
 /// Longest wait for the peer's `Hello`.
@@ -55,20 +61,31 @@ pub enum SessionError {
 
 /// Runs one connection until it ends. `Ok(())` when the peer closes it cleanly between two
 /// frames (`passerelle_proto::Error::Closed`). `name` is this PC's name, sent in `Hello`.
+/// `demand` is the microphone demand, `speaker` plays the audio received while it is active.
 ///
 /// Cancel safe in the sense the server needs: dropping the future (task aborted when a newer
-/// connection replaces this one) closes the stream.
-pub async fn run<C, IO>(stream: IO, clipboard: &C, name: &str) -> Result<(), SessionError>
+/// connection replaces this one) closes the stream and stops the playback.
+pub async fn run<C, S, IO>(
+    stream: IO,
+    clipboard: &C,
+    speaker: &S,
+    mut demand: watch::Receiver<MicDemand>,
+    name: &str,
+) -> Result<(), SessionError>
 where
     C: Clipboard,
+    S: Speaker,
     IO: AsyncRead + AsyncWrite,
 {
     let (reader, writer) = tokio::io::split(stream);
     let mut reader = FrameReader::new(reader);
     let mut session = Session {
         clipboard,
+        speaker,
         writer,
         last_sent: Instant::now(),
+        demand: None,
+        playback: None,
     };
 
     session
@@ -82,12 +99,24 @@ where
     };
     peer.check(Role::Linux, None)?;
     info!("connected to the Linux agent {}", peer.name);
+    let current = demand.borrow_and_update().clone();
+    session.demand_changed(current).await?;
 
+    // False once the watcher is gone: its last demand then stays.
+    let mut watching = true;
     loop {
         let silent_at = reader.last_received() + PEER_TIMEOUT;
-        // Frames come first: a frame that arrived together with a deadline wins over it.
+        // A demand change comes first, so that `MicAudio` is judged against the latest demand.
+        // Frames come next: a frame that arrived together with a deadline wins over it.
         tokio::select! {
             biased;
+            changed = demand.changed(), if watching => match changed {
+                Ok(()) => {
+                    let current = demand.borrow_and_update().clone();
+                    session.demand_changed(current).await?;
+                }
+                Err(_) => watching = false,
+            },
             frame = reader.read() => match frame {
                 Ok(message) => session.receive(message).await?,
                 Err(passerelle_proto::Error::Closed) => return Ok(()),
@@ -106,13 +135,18 @@ where
     }
 }
 
-struct Session<'a, C, IO> {
+struct Session<'a, C, S, IO> {
     clipboard: &'a C,
+    speaker: &'a S,
     writer: WriteHalf<IO>,
     last_sent: Instant,
+    /// The last `MicDemand` sent.
+    demand: Option<MicDemand>,
+    /// Plays `MicAudio` while the demand is active; dropping it stops the playback.
+    playback: Option<Box<dyn Playback>>,
 }
 
-impl<C: Clipboard, IO: AsyncRead + AsyncWrite> Session<'_, C, IO> {
+impl<C: Clipboard, S: Speaker, IO: AsyncRead + AsyncWrite> Session<'_, C, S, IO> {
     async fn send(&mut self, message: Message) -> Result<(), SessionError> {
         timeout(WRITE_TIMEOUT, write_message(&mut self.writer, &message))
             .await
@@ -124,9 +158,24 @@ impl<C: Clipboard, IO: AsyncRead + AsyncWrite> Session<'_, C, IO> {
     async fn receive(&mut self, message: Message) -> Result<(), SessionError> {
         match message {
             Message::Ping => self.send(Message::Pong).await,
-            // No microphone demand exists yet: audio and its end are dropped
-            // (`docs/protocole.md`, MicAudio without an active demand).
-            Message::Pong | Message::MicAudio(_) | Message::MicStop => Ok(()),
+            Message::Pong => Ok(()),
+            Message::MicAudio(pcm) => {
+                // Without an active demand, audio is dropped (`docs/protocole.md`).
+                if self.demand.as_ref().is_some_and(|demand| demand.active) {
+                    let speaker = self.speaker;
+                    let playback = self.playback.get_or_insert_with(|| speaker.start());
+                    // An ended playback (device missing, stream failed) is replaced at the
+                    // next frame.
+                    if !playback.push(&pcm) {
+                        self.playback = None;
+                    }
+                }
+                Ok(())
+            }
+            Message::MicStop => {
+                self.playback = None;
+                Ok(())
+            }
             Message::ClipboardData(content) => {
                 self.set(content).await;
                 Ok(())
@@ -136,6 +185,19 @@ impl<C: Clipboard, IO: AsyncRead + AsyncWrite> Session<'_, C, IO> {
                 Err(SessionError::Unexpected(message.name()))
             }
         }
+    }
+
+    /// Sends a demand that differs from the last one sent. A demand that ends stops the
+    /// playback.
+    async fn demand_changed(&mut self, demand: MicDemand) -> Result<(), SessionError> {
+        if self.demand.as_ref() == Some(&demand) {
+            return Ok(());
+        }
+        if !demand.active {
+            self.playback = None;
+        }
+        self.demand = Some(demand.clone());
+        self.send(Message::MicDemand(demand)).await
     }
 
     /// Sets content sent by Linux. A failure is logged and the connection kept.

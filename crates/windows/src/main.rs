@@ -31,7 +31,9 @@ mod agent {
     use passerelle_windows::config::Config;
     use passerelle_windows::instance::{self, InstanceError};
     use passerelle_windows::logging::{self, Destination};
+    use passerelle_windows::mic;
     use passerelle_windows::nebula::{self, InfoApi};
+    use passerelle_windows::playback::WasapiSpeaker;
     use passerelle_windows::server;
     use tokio::net::TcpListener;
     use tracing::{error, info, warn};
@@ -127,6 +129,9 @@ mod agent {
     async fn run(config: Config, name: String) -> ExitCode {
         let api = InfoApi::new(config.nebula_info_pipe.clone());
         let clipboard = Arc::new(WindowsClipboard::new());
+        let speaker = Arc::new(WasapiSpeaker::new(config.playback_device.clone()));
+        // Kept for the whole process: the watcher stops once every receiver is dropped.
+        let demand = mic::spawn_watch(config.capture_device.clone(), config.mic_allowlist.clone());
         loop {
             // Nebula may answer before its address is usable: retry the bind as the identity.
             let mut delay = nebula::RETRY_MIN;
@@ -149,6 +154,8 @@ mod agent {
                 api.clone(),
                 config.allowed_group.clone(),
                 Arc::clone(&clipboard),
+                Arc::clone(&speaker),
+                demand.clone(),
                 name.clone(),
             )
             .await;

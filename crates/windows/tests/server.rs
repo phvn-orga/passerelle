@@ -6,13 +6,15 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use passerelle_proto::{ClipboardContent, Hello, Message, Role};
+use passerelle_proto::{ClipboardContent, Hello, Message, MicDemand, Role};
 use passerelle_windows::clipboard::{Clipboard, NotSent, Pull, ReadError, SetError};
 use passerelle_windows::nebula::{Identity, NebulaError};
+use passerelle_windows::playback::{Playback, Speaker};
 use passerelle_windows::server::{Identities, Refusal, check_caller, serve};
 use passerelle_windows::wire::{FrameReader, write_message};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
@@ -55,6 +57,30 @@ impl Clipboard for NoClipboard {
     async fn pull(&self) -> Result<Pull, ReadError> {
         Ok(Pull::Unchanged(NotSent::Empty))
     }
+}
+
+/// The session tests cover the microphone: here it only has to exist.
+struct NoSpeaker;
+
+impl Speaker for NoSpeaker {
+    fn start(&self) -> Box<dyn Playback> {
+        Box::new(NoSpeaker)
+    }
+}
+
+impl Playback for NoSpeaker {
+    fn push(&mut self, _frame: &[u8]) -> bool {
+        true
+    }
+}
+
+/// A demand that stays inactive: its watcher is gone.
+fn no_demand() -> watch::Receiver<MicDemand> {
+    watch::channel(MicDemand {
+        active: false,
+        process: None,
+    })
+    .1
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -115,7 +141,7 @@ impl Client {
         write_message(&mut self.writer, &message).await.unwrap();
     }
 
-    /// Reads the agent's `Hello` and answers it.
+    /// Reads the agent's `Hello`, answers it, and reads the `MicDemand` that follows.
     async fn hello(&mut self) {
         assert!(matches!(
             self.read().await.unwrap(),
@@ -123,6 +149,7 @@ impl Client {
         ));
         self.send(Message::Hello(Hello::new(Role::Linux, "test-linux")))
             .await;
+        assert!(matches!(self.read().await.unwrap(), Message::MicDemand(_)));
         self.send(Message::Ping).await;
         assert_eq!(self.read().await.unwrap(), Message::Pong);
     }
@@ -143,6 +170,8 @@ async fn start(identities: FakeIdentities) -> (std::net::SocketAddr, JoinHandle<
         identities,
         "linux".into(),
         Arc::new(NoClipboard),
+        Arc::new(NoSpeaker),
+        no_demand(),
         WINDOWS_NAME.into(),
     ));
     (addr, server)
@@ -187,6 +216,8 @@ async fn refused_caller_leaves_the_current_connection_alone() {
         SharedIdentities(Arc::clone(&identities)),
         "linux".into(),
         Arc::new(NoClipboard),
+        Arc::new(NoSpeaker),
+        no_demand(),
         WINDOWS_NAME.into(),
     ));
     let mut current = Client::connect(addr).await;
@@ -208,6 +239,8 @@ async fn older_connection_checked_last_does_not_replace_the_newer_one() {
         SlowFirstCheck(Mutex::new(true)),
         "linux".into(),
         Arc::new(NoClipboard),
+        Arc::new(NoSpeaker),
+        no_demand(),
         WINDOWS_NAME.into(),
     ));
     let mut older = Client::connect(addr).await;
@@ -243,4 +276,36 @@ impl Identities for SharedIdentities {
     async fn identity_of(&self, addr: IpAddr) -> Result<Identity, NebulaError> {
         self.0.identity_of(addr).await
     }
+}
+
+#[tokio::test]
+async fn each_connection_gets_the_current_demand() {
+    let recording = MicDemand {
+        active: true,
+        process: Some("claude.exe".into()),
+    };
+    let (demand, receiver) = watch::channel(recording.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = tokio::spawn(serve(
+        listener,
+        FakeIdentities::with_groups(&["linux"]),
+        "linux".into(),
+        Arc::new(NoClipboard),
+        Arc::new(NoSpeaker),
+        receiver,
+        WINDOWS_NAME.into(),
+    ));
+    for _ in 0..2 {
+        let mut client = Client::connect(addr).await;
+        assert!(matches!(client.read().await.unwrap(), Message::Hello(_)));
+        client
+            .send(Message::Hello(Hello::new(Role::Linux, "test-linux")))
+            .await;
+        assert_eq!(
+            client.read().await.unwrap(),
+            Message::MicDemand(recording.clone())
+        );
+    }
+    drop(demand);
 }
