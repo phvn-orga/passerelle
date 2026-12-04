@@ -1,0 +1,20 @@
+name: GNOME extension
+
+on:
+  push:
+    branches: [main]
+    paths: ["gnome-extension/**", ".github/workflows/extension.yml"]
+  pull_request:
+    paths: ["gnome-extension/**", ".github/workflows/extension.yml"]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gjs dbus-daemon
+      - run: gjs -m gnome-extension/tests/clipboard.test.js
+      # The caller check needs a session bus.
+      - run: dbus-run-session -- gjs -m gnome-extension/tests/caller.test.js
+        env:
+          GIO_USE_VFS: local
