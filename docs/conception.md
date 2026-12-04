@@ -122,10 +122,11 @@ récent n'est perdu.
 
 ### Délais
 
-Le contenu est poussé dès que Moonlight prend le focus. Un texte arrive en quelques millisecondes ; une
-grosse image peut prendre une à deux secondes sur Wi-Fi. Coller tout de suite après être entré peut
-donc, pour une grosse image, coller l'ancien contenu : c'est la seule limite connue, et elle est
-acceptée.
+Le contenu est poussé dès que Moonlight prend le focus, ou dès que la connexion s'établit si Moonlight a
+déjà le focus (Moonlight vient d'être lancé, ou le réseau revient) : l'empreinte évite de renvoyer ce que
+Windows a déjà. Un texte arrive en quelques millisecondes ; une grosse image peut prendre une à deux
+secondes sur Wi-Fi. Coller tout de suite après être entré peut donc, pour une grosse image, coller
+l'ancien contenu : c'est la seule limite connue, et elle est acceptée.
 
 ## Micro
 
@@ -154,7 +155,7 @@ Rien de personnel dans le dépôt : tout vit dans un fichier par machine, posé 
 peer = "10.42.0.3"        # adresse Nebula du PC Windows
 peer_name = "payangar-pc" # nom attendu dans son Hello
 port = 47210
-moonlight_match = "moonlight"   # sous-chaîne de l'identifiant de fenêtre ou de la classe
+moonlight_match = "moonlight"   # sous-chaîne de l'identifiant de fenêtre ou de la classe, et du nom de processus
 ```
 
 `%APPDATA%\passerelle\config.toml` (Windows) :

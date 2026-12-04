@@ -45,7 +45,10 @@ deux agents. Ce document en est la spécification ; en cas d'écart, il fait foi
    note son numéro de séquence du presse-papiers.
 4. **Presse-papiers vers Linux.** Linux envoie `ClipboardPull`. Windows répond `ClipboardData` si son
    presse-papiers a changé depuis le dernier contenu posé et qu'il contient du texte ou une image non
-   marqués comme secrets, sinon `ClipboardUnchanged`. Linux attend la réponse 5 s au plus.
+   marqués comme secrets, sinon `ClipboardUnchanged`. Linux attend la réponse 5 s au plus ; passé ce
+   délai, il ferme la connexion et se reconnecte, pour qu'une réponse tardive ne devienne pas un
+   `ClipboardData` non sollicité. Une réponse qui arrive alors que Moonlight a repris le focus est
+   ignorée : le presse-papiers Linux reste tel quel.
 5. **Micro.** Windows envoie `MicDemand` à chaque changement d'état, et une fois juste après `Hello`.
    Linux envoie des `MicAudio` tant qu'il est autorisé à le faire, puis `MicStop`.
 
