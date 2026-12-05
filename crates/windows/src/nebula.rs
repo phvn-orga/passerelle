@@ -6,18 +6,25 @@
 //! "issuer","notBefore","notAfter","certVersion"}`; errors are JSON with a 4xx or 5xx status.
 //! Nebula (Go `net/http`) sets `Content-Length` on every answer it writes.
 //!
-//! One request per pipe connection (`Connection: close`), sent through
-//! `tokio::net::windows::named_pipe::ClientOptions`. Any failure is an error: the caller
-//! refuses the connection (fail closed).
+//! One request per pipe connection (`Connection: close`), on a blocking thread: the pipe
+//! is opened with [`PIPE_CLIENT_ACCESS`], which tokio's pipe client cannot ask for. Any
+//! failure is an error: the caller refuses the connection (fail closed).
 
-use std::io;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
 use std::net::IpAddr;
-use std::time::Duration;
+use std::os::windows::fs::OpenOptionsExt;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
 use tracing::{info, warn};
+
+/// The access Nebula grants to the group its info pipe is opened to, and nothing more:
+/// `FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE`
+/// (`pipeClientAccess` in Nebula's `localapi/platform_windows.go`). A client that asks for
+/// `GENERIC_READ | GENERIC_WRITE` is refused, since `GENERIC_WRITE` carries the right to
+/// create a pipe instance.
+pub const PIPE_CLIENT_ACCESS: u32 = 0x0001 | 0x0002 | 0x0080 | 0x0002_0000 | 0x0010_0000;
 
 /// First delay before asking for this PC's identity again, when Nebula is not up yet.
 pub const RETRY_MIN: Duration = Duration::from_secs(1);
@@ -117,65 +124,21 @@ impl InfoApi {
     }
 
     async fn get(&self, path: &str) -> Result<Identity, NebulaError> {
-        let answer = tokio::time::timeout(REQUEST_TIMEOUT, self.exchange(path))
+        let pipe = self.pipe.clone();
+        let request =
+            format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        // A stuck Nebula keeps the blocking thread until it answers or closes the pipe; the
+        // caller is released after REQUEST_TIMEOUT all the same.
+        let exchange = tokio::task::spawn_blocking(move || exchange(&pipe, &request));
+        let answer = tokio::time::timeout(REQUEST_TIMEOUT, exchange)
             .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "no answer in time"))??;
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "no answer in time"))?
+            .map_err(io::Error::other)??;
         match answer.status {
             200 => serde_json::from_slice(&answer.body)
                 .map_err(|err| NebulaError::Invalid(err.to_string())),
             404 => Err(NebulaError::NotFound),
             status => Err(NebulaError::Status(status)),
-        }
-    }
-
-    /// Sends the request and reads the answer. The body is read only for a 200.
-    async fn exchange(&self, path: &str) -> Result<Answer, NebulaError> {
-        let mut pipe = self.open().await?;
-        let request =
-            format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
-        pipe.write_all(request.as_bytes()).await?;
-
-        let mut buffer = Vec::new();
-        let header_end = loop {
-            if let Some(end) = find(&buffer, b"\r\n\r\n") {
-                break end;
-            }
-            if buffer.len() > MAX_RESPONSE || read_some(&mut pipe, &mut buffer).await? == 0 {
-                return Err(NebulaError::Invalid("incomplete headers".into()));
-            }
-        };
-        let head = std::str::from_utf8(&buffer[..header_end])
-            .map_err(|_| NebulaError::Invalid("headers are not UTF-8".into()))?;
-        let (status, length) = parse_head(head)?;
-        if status != 200 {
-            return Ok(Answer {
-                status,
-                body: Vec::new(),
-            });
-        }
-        let length = length.ok_or_else(|| NebulaError::Invalid("no Content-Length".into()))?;
-        if length > MAX_RESPONSE {
-            return Err(NebulaError::Invalid(format!("body of {length} bytes")));
-        }
-        let mut body = buffer.split_off(header_end + 4);
-        while body.len() < length {
-            if read_some(&mut pipe, &mut body).await? == 0 {
-                return Err(NebulaError::Invalid("truncated body".into()));
-            }
-        }
-        body.truncate(length);
-        Ok(Answer { status, body })
-    }
-
-    /// Opens the pipe, waiting while all its instances are busy.
-    async fn open(&self) -> io::Result<NamedPipeClient> {
-        loop {
-            match ClientOptions::new().open(&self.pipe) {
-                Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
-                    tokio::time::sleep(BUSY_RETRY).await;
-                }
-                result => return result,
-            }
         }
     }
 }
@@ -185,9 +148,69 @@ struct Answer {
     body: Vec<u8>,
 }
 
-async fn read_some(pipe: &mut NamedPipeClient, buffer: &mut Vec<u8>) -> io::Result<usize> {
+/// Sends the request and reads the answer, blocking. The body is read only for a 200.
+fn exchange(pipe: &str, request: &str) -> Result<Answer, NebulaError> {
+    let mut pipe = open(pipe)?;
+    pipe.write_all(request.as_bytes())?;
+
+    let mut buffer = Vec::new();
+    let header_end = loop {
+        if let Some(end) = find(&buffer, b"\r\n\r\n") {
+            break end;
+        }
+        if buffer.len() > MAX_RESPONSE || read_some(&mut pipe, &mut buffer)? == 0 {
+            return Err(NebulaError::Invalid("incomplete headers".into()));
+        }
+    };
+    let head = std::str::from_utf8(&buffer[..header_end])
+        .map_err(|_| NebulaError::Invalid("headers are not UTF-8".into()))?;
+    let (status, length) = parse_head(head)?;
+    if status != 200 {
+        return Ok(Answer {
+            status,
+            body: Vec::new(),
+        });
+    }
+    let length = length.ok_or_else(|| NebulaError::Invalid("no Content-Length".into()))?;
+    if length > MAX_RESPONSE {
+        return Err(NebulaError::Invalid(format!("body of {length} bytes")));
+    }
+    let mut body = buffer.split_off(header_end + 4);
+    while body.len() < length {
+        if read_some(&mut pipe, &mut body)? == 0 {
+            return Err(NebulaError::Invalid("truncated body".into()));
+        }
+    }
+    body.truncate(length);
+    Ok(Answer { status, body })
+}
+
+/// Opens the pipe with [`PIPE_CLIENT_ACCESS`], waiting while all its instances are busy,
+/// for [`REQUEST_TIMEOUT`] at most.
+fn open(pipe: &str) -> io::Result<File> {
+    let deadline = Instant::now() + REQUEST_TIMEOUT;
+    loop {
+        match OpenOptions::new()
+            .access_mode(PIPE_CLIENT_ACCESS)
+            .open(pipe)
+        {
+            Err(err)
+                if err.raw_os_error() == Some(ERROR_PIPE_BUSY) && Instant::now() < deadline =>
+            {
+                std::thread::sleep(BUSY_RETRY);
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Reads what is there. The server closing its end is the end of the answer, not an error.
+fn read_some(pipe: &mut File, buffer: &mut Vec<u8>) -> io::Result<usize> {
     let mut chunk = [0; 4096];
-    let read = pipe.read(&mut chunk).await?;
+    let read = match pipe.read(&mut chunk) {
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => 0,
+        result => result?,
+    };
     buffer.extend_from_slice(&chunk[..read]);
     Ok(read)
 }
@@ -233,6 +256,13 @@ mod tests {
             vpn_addrs: vpn_addrs.iter().map(|a| a.to_string()).collect(),
             groups: groups.iter().map(|g| g.to_string()).collect(),
         }
+    }
+
+    // Nebula refuses any other mask, GENERIC_READ (0x8000_0000) and GENERIC_WRITE
+    // (0x4000_0000) in particular.
+    #[test]
+    fn pipe_access_is_exactly_what_nebula_grants() {
+        assert_eq!(PIPE_CLIENT_ACCESS, 0x0012_0083);
     }
 
     #[test]
