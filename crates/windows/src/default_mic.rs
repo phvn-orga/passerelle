@@ -137,14 +137,16 @@ impl<D: DefaultDevices> DefaultMic<D> {
         for role in ROLES {
             match self.devices.get(role) {
                 Ok(current) => {
-                    let left = left.as_mut().and_then(|left| left.slot(role).take());
-                    *recorded.slot(role) = match left {
-                        // Still on the capture device since then: its device is the one left.
-                        Some(previous) if current.as_ref() == Some(&recorded.capture) => {
-                            Some(previous)
-                        }
-                        _ => current,
-                    };
+                    let previous = left.as_mut().and_then(|left| {
+                        let previous = left.slot(role).take()?;
+                        // Still on a capture device since then (the one recorded with it, or
+                        // today's): its device is the one left.
+                        current
+                            .as_deref()
+                            .is_some_and(|id| id == recorded.capture || id == left.capture)
+                            .then_some(previous)
+                    });
+                    *recorded.slot(role) = previous.or(current);
                 }
                 // Switching without knowing what to put back would lose the user's device.
                 Err(err) => {
@@ -181,7 +183,8 @@ impl<D: DefaultDevices> DefaultMic<D> {
             return;
         };
         let capture = recorded.capture.clone();
-        // Roles whose default could not be read: kept in the file for the next restore.
+        // Roles whose default could not be read or set back: kept in the file for the next
+        // restore, so that an unplugged microphone is not forgotten.
         let mut left = Recorded::new(capture.clone());
         // Roles whose device could not be set back, typically unplugged: logged once.
         let mut unset = Vec::new();
@@ -197,6 +200,7 @@ impl<D: DefaultDevices> DefaultMic<D> {
                         Err(err) => {
                             unset.push(role.to_string());
                             unset_error.get_or_insert(err.to_string());
+                            *left.slot(role) = Some(previous);
                         }
                     }
                 }
@@ -624,11 +628,19 @@ mod tests {
             "{logged:?}"
         );
         assert_eq!(devices.all_defaults(), all(CABLE));
-        assert!(!path.exists());
-        // The next client switches again from what is there now.
+        // Kept for later: the microphone is not forgotten.
+        assert!(path.exists());
+        // Still unplugged at the next client: the record keeps it.
         mic.connected();
         mic.disconnected();
         assert_eq!(devices.all_defaults(), all(CABLE));
+        assert!(path.exists());
+        // Plugged back: the next disconnection restores it.
+        devices.plug("Microphone (KLIM Talk)", KLIM);
+        mic.connected();
+        mic.disconnected();
+        assert_eq!(devices.all_defaults(), all(KLIM));
+        assert!(!path.exists());
     }
 
     #[test]
@@ -677,6 +689,28 @@ mod tests {
         // Still on the capture device: the next record keeps the device recorded before.
         mic.connected();
         assert_eq!(devices.all_defaults(), all(CABLE));
+        mic.disconnected();
+        assert_eq!(devices.all_defaults(), all(KLIM));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_role_left_on_a_former_capture_device_gets_its_device_back() {
+        const FORMER: &str = "{former-cable}";
+        let devices = FakeDevices::usual();
+        devices.plug("Former cable", FORMER);
+        devices.user_sets(Role::Communications, FORMER);
+        let path = state_path("former-capture");
+        let record = Recorded {
+            communications: Some(KLIM.into()),
+            ..Recorded::new(FORMER.into())
+        };
+        save(&path, &record).unwrap();
+        // Unreadable at start: the role stays in the record, under the former capture device.
+        devices.unreadable.borrow_mut().push(Role::Communications);
+        let mut mic = start(&devices, &path);
+        devices.unreadable.borrow_mut().clear();
+        mic.connected();
         mic.disconnected();
         assert_eq!(devices.all_defaults(), all(KLIM));
         assert!(!path.exists());
