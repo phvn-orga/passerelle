@@ -1,253 +1,251 @@
-# Conception de passerelle
+# passerelle design
 
-passerelle relie un poste Linux (GNOME, Wayland) à un PC Windows dont on utilise le bureau à distance
-avec Moonlight (côté Linux) et Apollo (côté Windows). Deux services, dans les deux sens :
+passerelle links a Linux workstation (GNOME, Wayland) to a Windows PC whose desktop is used remotely
+with Moonlight (Linux side) and Apollo (Windows side). Two services, in both directions:
 
-- **le presse-papiers suit l'utilisateur** : ce qu'il copie d'un côté se colle de l'autre, texte et
-  images ;
-- **le micro du poste Linux sert sur Windows**, à la demande d'un programme autorisé (le mode vocal
-  de Claude Code), et seulement pendant qu'on est devant Moonlight.
+- **the clipboard follows the user**: what they copy on one side pastes on the other, text and
+  images;
+- **the Linux workstation's microphone serves on Windows**, at the request of an allowed program (the
+  voice mode of Claude Code), and only while the user is in front of Moonlight.
 
-Les deux machines sont sur le même réseau [Nebula](https://github.com/slackhq/nebula) : chacune a une
-identité (un certificat qui porte son nom, son adresse et ses groupes), et tout le trafic entre elles
-est chiffré et authentifié par Nebula. passerelle ne gère aucune clé ni aucun appairage.
+Both machines are on the same [Nebula](https://github.com/slackhq/nebula) network: each has an
+identity (a certificate carrying its name, its address and its groups), and all traffic between them
+is encrypted and authenticated by Nebula. passerelle manages no key and no pairing.
 
-## Le principe : tout se déclenche au passage d'une machine à l'autre
+## The principle: everything triggers when moving from one machine to the other
 
-« Devant Moonlight » veut dire : une fenêtre de Moonlight a le focus sur le bureau Linux. C'est l'unique
-déclencheur, et c'est lui qui rend le tout sûr : rien ne circule pendant qu'on travaille d'un seul côté.
+"In front of Moonlight" means: a Moonlight window has the focus on the Linux desktop. It is the only
+trigger, and it is what makes the whole thing safe: nothing flows while the user works on one side only.
 
-| Événement | Presse-papiers | Micro |
+| Event | Clipboard | Microphone |
 |---|---|---|
-| Moonlight prend le focus (on entre sur Windows) | Linux pousse son presse-papiers vers Windows | autorisé |
-| Moonlight perd le focus (on revient sur Linux) | Linux récupère celui de Windows | coupé |
-| Un programme autorisé enregistre sur le micro virtuel de Windows | — | Linux envoie le son, si autorisé |
+| Moonlight gains the focus (entering Windows) | Linux pushes its clipboard to Windows | allowed |
+| Moonlight loses the focus (back to Linux) | Linux fetches the Windows one | cut |
+| An allowed program records on the Windows virtual microphone | - | Linux sends the sound, if allowed |
 
-Un focus qui change plusieurs fois en moins de 250 ms ne compte qu'une fois (survol de la vue
-d'ensemble de GNOME, notification qui prend le focus un instant).
+A focus that changes several times within 250 ms counts only once (hovering GNOME's overview, a
+notification that takes the focus for a moment).
 
 ## Architecture
 
 ```
-Poste Linux                                              PC Windows
-───────────                                              ──────────
-extension GNOME passerelle@phvn                          agent passerelle.exe
-  · signale le focus                                       (lancé à l'ouverture de session)
-  · lit et écrit le presse-papiers                         · vérifie l'identité Nebula de l'appelant
-  · ne répond qu'à l'agent passerelle                      · lit et écrit le presse-papiers
-        │ D-Bus de session                                 · repère qui enregistre sur CABLE Output
-agent passerelle (service systemd de l'utilisateur)        · joue le son reçu dans CABLE Input
-  · se connecte tant que Moonlight tourne                          ▲
-  · capture le micro avec pw-record, seulement à la demande        │
-        └──────────── TCP dans Nebula, port 47210, une seule connexion ────────────┘
+Linux workstation                                        Windows PC
+─────────────────                                        ──────────
+GNOME extension passerelle@phvn                          agent passerelle.exe
+  · reports the focus                                      (started at session login)
+  · reads and writes the clipboard                         · checks the caller's Nebula identity
+  · answers the passerelle agent only                      · reads and writes the clipboard
+        │ session D-Bus                                    · spots who records on CABLE Output
+passerelle agent (user systemd service)                    · plays the received sound into CABLE Input
+  · connects as long as Moonlight runs                             ▲
+  · captures the microphone with pw-record, on demand only         │
+        └──────────── TCP inside Nebula, port 47210, a single connection ──────────┘
 ```
 
-- **Linux appelle, Windows écoute.** Le poste Linux n'ouvre aucun port. L'agent Linux ouvre la connexion
-  quand un processus Moonlight existe, la referme quand il n'y en a plus (après avoir récupéré le
-  presse-papiers de Windows si Moonlight avait le focus), et se reconnecte avec un
-  délai croissant (1 s, 2 s, 4 s… jusqu'à 30 s) quand elle tombe.
-- **Un seul flux TCP** porte tout (messages de contrôle, presse-papiers, audio). Le protocole est décrit
-  dans [protocol.md](protocol.md) et implémenté une seule fois, dans la caisse `passerelle-proto`,
-  que les deux agents partagent.
-- **Rust** pour les deux agents, un exécutable autonome par OS. L'extension GNOME est en JavaScript
-  (GJS), GNOME l'impose.
+- **Linux calls, Windows listens.** The Linux workstation opens no port. The Linux agent opens the
+  connection when a Moonlight process exists, closes it when there is none left (after fetching the
+  Windows clipboard if Moonlight had the focus), and reconnects with an
+  increasing delay (1 s, 2 s, 4 s… up to 30 s) when it drops.
+- **A single TCP stream** carries everything (control messages, clipboard, audio). The protocol is
+  described in [protocol.md](protocol.md) and implemented once, in the `passerelle-proto` crate,
+  which both agents share.
+- **Rust** for both agents, one standalone executable per OS. The GNOME extension is in JavaScript
+  (GJS), as GNOME requires.
 
-## Sécurité
+## Security
 
-### Qui peut parler à qui
+### Who can talk to whom
 
-- **Windows n'accepte que le groupe Nebula `linux`, deux fois.** Le pare-feu Nebula du PC n'ouvre le
-  port 47210 en TCP qu'au groupe `linux`. Puis l'agent, à chaque connexion, demande à Nebula
-  (`GET /v1/identity/<ip de l'appelant>` sur l'API locale `info`) quel certificat est derrière
-  l'adresse, et ferme la connexion si le groupe configuré n'y figure pas. L'agent n'écoute que sur
-  l'adresse Nebula du PC, jamais sur le réseau local.
-- **Linux ne vérifie pas l'identité de Windows par l'API** : il se connecte à une adresse du réseau
-  Nebula, et Nebula garantit qu'un paquet vers cette adresse n'atteint que la machine dont le
-  certificat la porte. Le nom attendu figure quand même dans sa configuration, et il est comparé à celui
-  qu'annonce le message `Hello`, pour détecter une erreur de configuration.
+- **Windows accepts only the Nebula group `linux`, twice.** The PC's Nebula firewall opens TCP
+  port 47210 only to the `linux` group. Then the agent, on each connection, asks Nebula
+  (`GET /v1/identity/<caller's ip>` on the local `info` API) which certificate is behind the
+  address, and closes the connection if the configured group is not in it. The agent listens only on
+  the PC's Nebula address, never on the local network.
+- **Linux does not check Windows' identity through the API**: it connects to an address on the Nebula
+  network, and Nebula guarantees that a packet to that address reaches only the machine whose
+  certificate carries it. The expected name is still in its configuration, and it is compared with the
+  one the `Hello` message announces, to detect a configuration error.
 
-### Ce qu'un Windows compromis pourrait faire
+### What a compromised Windows could do
 
-| Tentative | Ce qui l'en empêche |
+| Attempt | What prevents it |
 |---|---|
-| Lire le presse-papiers Linux à tout moment | rien ne part sans focus sur Moonlight ; Windows ne peut pas le demander |
-| Écrire dans le presse-papiers Linux à tout moment | Linux n'accepte un contenu que comme réponse à sa propre demande, au retour sur Linux |
-| Pousser un contenu piégé (image malformée, texte énorme) | taille plafonnée, image décodée puis réencodée côté Linux avant d'être posée |
-| Écouter le micro | le son ne part que si Windows le demande **et** que Moonlight a le focus ; le micro Linux n'est ouvert que pendant l'envoi, et GNOME affiche alors son indicateur |
-| Se servir de la connexion pour autre chose | l'agent Linux ne traite que les messages du protocole, n'exécute rien, et ignore tout message inattendu en fermant la connexion |
+| Read the Linux clipboard at any time | nothing leaves without focus on Moonlight; Windows cannot request it |
+| Write to the Linux clipboard at any time | Linux accepts content only as the answer to its own request, when returning to Linux |
+| Push booby-trapped content (malformed image, huge text) | capped size, image decoded then re-encoded on the Linux side before being set |
+| Listen to the microphone | the sound leaves only if Windows requests it **and** Moonlight has the focus; the Linux microphone is open only while sending, and GNOME then shows its indicator |
+| Use the connection for something else | the Linux agent handles only the protocol messages, executes nothing, and ignores any unexpected message by closing the connection |
 
-Un Windows compromis voit donc ce que l'utilisateur lui apporte en y entrant, comme un clavier branché
-dessus, et rien d'autre.
+A compromised Windows therefore sees what the user brings to it by entering it, like a keyboard
+plugged into it, and nothing else.
 
-### Le presse-papiers ouvert par l'extension
+### The clipboard opened by the extension
 
-Sous Wayland, un programme en arrière-plan ne peut pas lire le presse-papiers : c'est une protection
-voulue. L'extension GNOME, elle, le peut. Elle ne doit pas devenir une porte pour toute la session :
-chaque appel à ses méthodes de presse-papiers vérifie l'exécutable de l'appelant (PID de la connexion
-D-Bus, puis `/proc/<pid>/exe`) et refuse tout autre programme que l'agent passerelle installé.
+Under Wayland, a background program cannot read the clipboard: this is an intended protection. The
+GNOME extension can. It must not become a door into the whole session: each call to its clipboard
+methods checks the caller's executable (PID of the D-Bus connection, then `/proc/<pid>/exe`) and
+refuses any program other than the installed passerelle agent.
 
-### Les mots de passe
+### Passwords
 
-Une copie qu'un gestionnaire de mots de passe marque comme secrète ne traverse jamais la passerelle,
-dans aucun sens. Les marqueurs reconnus et les gestionnaires qui les posent sont détaillés plus bas
-(section « Marqueurs de secret »).
+A copy that a password manager marks as secret never crosses passerelle, in either direction. The
+recognized markers and the managers that set them are detailed below (section "Secret markers").
 
-## Presse-papiers
+## Clipboard
 
-### Ce qui passe
+### What goes through
 
-- **Texte** (UTF-8). Fins de ligne normalisées : LF sur le fil et sous Linux, CRLF posées sous Windows.
-- **Images** en PNG. Windows lit le format `PNG` s'il existe, sinon `CF_DIBV5` puis `CF_DIB`, et
-  convertit en PNG ; il pose `PNG` et `CF_DIB` pour que toute application trouve un format qu'elle lit.
-- **Taille maximale** : 20 Mio par contenu. Au-delà, rien n'est envoyé et l'agent le journalise.
-- **Rien d'autre** dans cette version : ni fichiers, ni texte riche. Un contenu qui n'offre ni texte ni
-  image est ignoré.
+- **Text** (UTF-8). Normalized line endings: LF on the wire and under Linux, CRLF set under Windows.
+- **Images** in PNG. Windows reads the `PNG` format if it exists, otherwise `CF_DIBV5` then `CF_DIB`,
+  and converts to PNG; it sets `PNG` and `CF_DIB` so that every application finds a format it reads.
+- **Maximum size**: 20 MiB per content. Beyond that, nothing is sent and the agent logs it.
+- **Nothing else** in this version: no files, no rich text. Content that offers neither text nor
+  image is ignored.
 
-Quand une copie offre à la fois du texte et une image (une plage de tableur, par exemple), **le texte
-gagne**. L'image n'est prise que si aucun texte n'est proposé (capture d'écran, « copier l'image » d'un
-navigateur).
+When a copy offers both text and an image (a spreadsheet range, for example), **the text wins**. The
+image is taken only if no text is offered (screenshot, a browser's "copy image").
 
-### Ne jamais écraser un contenu plus récent
+### Never overwrite newer content
 
-Chaque côté retient l'empreinte (SHA-256 du contenu normalisé) du dernier contenu synchronisé :
+Each side keeps the fingerprint (SHA-256 of the normalized content) of the last synchronized content:
 
-- **En entrant sur Windows**, Linux lit son presse-papiers. S'il est identique au dernier contenu
-  synchronisé, il n'envoie rien : Windows a déjà ce contenu, ou un plus récent qu'il ne faut pas
-  écraser.
-- **En revenant sur Linux**, Linux demande le presse-papiers de Windows. Windows compare son numéro de
-  séquence du presse-papiers (`GetClipboardSequenceNumber`) à celui qu'il a noté juste après avoir posé
-  le dernier contenu reçu : s'il n'a pas changé, il répond « inchangé » et Linux garde le sien.
+- **When entering Windows**, Linux reads its clipboard. If it is identical to the last synchronized
+  content, it sends nothing: Windows already has this content, or a newer one that must not be
+  overwritten.
+- **When returning to Linux**, Linux requests the Windows clipboard. Windows compares its clipboard
+  sequence number (`GetClipboardSequenceNumber`) with the one it noted right after setting the last
+  received content: if it has not changed, it answers "unchanged" and Linux keeps its own.
 
-Résultat : on peut aller et venir sans rien copier, le contenu ne fait pas de ping-pong et rien de
-récent n'est perdu.
+Result: the user can go back and forth without copying anything, the content does not ping-pong and
+nothing recent is lost.
 
-### Délais
+### Delays
 
-Le contenu est poussé dès que Moonlight prend le focus, ou dès que la connexion s'établit si Moonlight a
-déjà le focus (Moonlight vient d'être lancé, ou le réseau revient) : l'empreinte évite de renvoyer ce que
-Windows a déjà. Un texte arrive en quelques millisecondes ; une grosse image peut prendre une à deux
-secondes sur Wi-Fi. Coller tout de suite après être entré peut donc, pour une grosse image, coller
-l'ancien contenu : c'est la seule limite connue, et elle est acceptée.
+The content is pushed as soon as Moonlight gains the focus, or as soon as the connection is
+established if Moonlight already has the focus (Moonlight was just started, or the network comes
+back): the fingerprint avoids resending what Windows already has. A text arrives in a few
+milliseconds; a large image can take one to two seconds over Wi-Fi. Pasting right after entering can
+therefore, for a large image, paste the old content: this is the only known limit, and it is accepted.
 
-## Micro
+## Microphone
 
-- **Côté Windows**, l'agent interroge toutes les 200 ms les sessions audio du périphérique
-  d'enregistrement `CABLE Output` (VB-Cable). Si un processus de la liste autorisée (configurable, par
-  défaut celui de Claude Code) y a une session active, il envoie `MicDemand { active: true }`, puis
-  `active: false` quand plus aucun n'enregistre. Le mode vocal de Claude Code enregistre dans le
-  processus `claude.exe` lui-même, sur le périphérique d'enregistrement par défaut de Windows :
-  `CABLE Output` doit donc l'être.
-- **Côté Linux**, l'agent envoie le son tant que la demande est active et que Moonlight a le focus. Il
-  lance alors `pw-record --raw --format s16 --rate 48000 --channels 1 -` sur le micro par défaut (sans
-  `--raw`, `pw-record` écrit un en-tête AU avant les échantillons), découpe le flux en trames de 20 ms
-  et les envoie, une fois le presse-papiers poussé. Il arrête `pw-record` dès que l'une des deux
-  conditions tombe ou que la connexion se ferme, ce qui referme le micro, attend sa fin, puis envoie
-  `MicStop` si la connexion vit encore. Un `pw-record` qui ne démarre pas ou s'arrête seul donne aussi
-  `MicStop`, et n'est relancé qu'au prochain `MicDemand` actif reçu ou au prochain retour du focus sur
-  Moonlight, jamais en boucle. `pw-record` meurt avec l'agent, même tué brutalement
-  (`PR_SET_PDEATHSIG`).
-- **Côté Windows**, l'agent joue les trames reçues dans `CABLE Input` par WASAPI, avec un tampon de
-  60 ms pour absorber la gigue, et du silence quand rien n'arrive.
-- **Format** : PCM 16 bits, 48 kHz, mono, soit 96 ko/s. Aucune compression : le débit est négligeable
-  sur le réseau local, et le son ne quitte jamais Nebula.
+- **On the Windows side**, the agent polls every 200 ms the audio sessions of the `CABLE Output`
+  recording device (VB-Cable). If a process from the allowlist (configurable, by default the Claude
+  Code one) has an active session on it, it sends `MicDemand { active: true }`, then
+  `active: false` when none records anymore. Claude Code's voice mode records in the
+  `claude.exe` process itself, on the Windows default recording device:
+  `CABLE Output` must therefore be that device.
+- **On the Linux side**, the agent sends the sound as long as the demand is active and Moonlight has
+  the focus. It then starts `pw-record --raw --format s16 --rate 48000 --channels 1 -` on the default
+  microphone (without `--raw`, `pw-record` writes an AU header before the samples), cuts the stream
+  into 20 ms frames and sends them, once the clipboard has been pushed. It stops `pw-record` as soon
+  as either condition drops or the connection closes, which closes the microphone, waits for it to
+  end, then sends `MicStop` if the connection is still alive. A `pw-record` that does not start or
+  stops on its own also results in `MicStop`, and is restarted only on the next active `MicDemand`
+  received or the next time the focus returns to Moonlight, never in a loop. `pw-record` dies with the
+  agent, even when it is killed abruptly (`PR_SET_PDEATHSIG`).
+- **On the Windows side**, the agent plays the received frames into `CABLE Input` through WASAPI,
+  with a 60 ms buffer to absorb jitter, and silence when nothing arrives.
+- **Format**: 16-bit PCM, 48 kHz, mono, that is 96 kB/s. No compression: the bit rate is negligible
+  on the local network, and the sound never leaves Nebula.
 
-VBAN et VBAN Receptor ne servent plus. Seul VB-Cable reste installé sous Windows.
+VBAN and VBAN Receptor are no longer used. Only VB-Cable stays installed under Windows.
 
 ## Configuration
 
-Rien de personnel dans le dépôt : tout vit dans un fichier par machine, posé par les dotfiles.
+Nothing personal in the repository: everything lives in one file per machine, set up by the dotfiles.
 
-`~/.config/passerelle/config.toml` (Linux) :
+`~/.config/passerelle/config.toml` (Linux):
 
 ```toml
-peer = "10.42.0.3"        # adresse Nebula du PC Windows
-peer_name = "payangar-pc" # nom attendu dans son Hello
+peer = "10.42.0.3"        # Nebula address of the Windows PC
+peer_name = "payangar-pc" # name expected in its Hello
 port = 47210
-moonlight_match = "moonlight"   # sous-chaîne de l'identifiant de fenêtre ou de la classe, et du nom de processus
+moonlight_match = "moonlight"   # substring of the window identifier or class, and of the process name
 ```
 
-L'extension GNOME lit le chemin de l'agent dans la clé GSettings `agent-path` du schéma
-`org.gnome.shell.extensions.passerelle`, par défaut `~/.local/bin/passerelle` : seul un processus qui
-exécute ce fichier peut lire ou écrire le presse-papiers.
+The GNOME extension reads the agent's path from the GSettings key `agent-path` of the
+`org.gnome.shell.extensions.passerelle` schema, by default `~/.local/bin/passerelle`: only a process
+running this file can read or write the clipboard.
 
-`%APPDATA%\passerelle\config.toml` (Windows) :
+`%APPDATA%\passerelle\config.toml` (Windows):
 
 ```toml
 port = 47210
 allowed_group = "linux"
-mic_allowlist = ["claude.exe"]  # noms d'exécutables, casse ignorée
+mic_allowlist = ["claude.exe"]  # executable names, case ignored
 capture_device = "CABLE Output"
 playback_device = "CABLE Input"
-# canal nommé de l'API locale `info` de Nebula (HTTP sur le canal) : l'agent y lit son adresse Nebula
-# et l'identité de chaque appelant. Nebula n'a pas de chemin par défaut pour cette API : la valeur
-# doit être celle de `local_api.info.socket` dans la configuration de Nebula.
-nebula_info_pipe = '\\.\pipe\ProtectedPrefix\Administrators\nebula-info'  # valeur par défaut
+# named pipe of Nebula's local `info` API (HTTP over the pipe): the agent reads its Nebula address
+# and the identity of each caller there. Nebula has no default path for this API: the value
+# must be the one of `local_api.info.socket` in the Nebula configuration.
+nebula_info_pipe = '\\.\pipe\ProtectedPrefix\Administrators\nebula-info'  # default value
 ```
 
-## Installation et démarrage
+## Installation and startup
 
-- **Publication** : la CI construit les binaires Linux et Windows et l'archive de l'extension à chaque
-  tag `v*`, avec un fichier `SHA256SUMS`. Les dotfiles les téléchargent et vérifient la somme, comme
-  les autres outils publiés sur GitHub.
-- **Linux** : service systemd de l'utilisateur `passerelle.service`, lié à la session graphique ;
-  l'extension `passerelle@phvn` installée dans `~/.local/share/gnome-shell/extensions`. GNOME ne charge
-  une nouvelle extension qu'à l'ouverture de session.
-- **Windows** : tâche planifiée « à l'ouverture de session » de l'utilisateur, qui lance l'agent sans
-  fenêtre. Il tourne dans la session parce que le presse-papiers et le son de l'utilisateur
-  appartiennent à sa session ; un service système n'y a pas accès.
-- **Nebula** (dotfiles, entrée `nebula`) : sous Windows, la règle de pare-feu entrante
-  `{ port: 47210, proto: tcp, group: linux }`, et l'API locale `info` activée et ouverte au compte de
-  l'utilisateur (`local_api.info.group`), pour que l'agent puisse vérifier ses appelants.
+- **Release**: the CI builds the Linux and Windows binaries and the extension archive on each
+  `v*` tag, with a `SHA256SUMS` file. The dotfiles download them and check the checksum, like
+  the other tools released on GitHub.
+- **Linux**: user systemd service `passerelle.service`, bound to the graphical session;
+  the `passerelle@phvn` extension installed in `~/.local/share/gnome-shell/extensions`. GNOME loads
+  a new extension only at session login.
+- **Windows**: the user's scheduled task "at log on", which starts the agent without a
+  window. It runs in the session because the user's clipboard and sound belong to their session; a
+  system service has no access to them.
+- **Nebula** (dotfiles, `nebula` entry): under Windows, the inbound firewall rule
+  `{ port: 47210, proto: tcp, group: linux }`, and the local `info` API enabled and open to the
+  user's account (`local_api.info.group`), so that the agent can check its callers.
 
-## Journaux
+## Logs
 
-Chaque agent journalise ses décisions sans jamais écrire un contenu : « presse-papiers envoyé (texte,
-42 octets) », « ignoré (secret) », « micro : demande de claude.exe, envoi démarré ». C'est ce qui
-permet de comprendre un copier-coller qui n'a pas fait ce qu'on attendait. Les messages sont en
-anglais, comme les textes d'erreur de `passerelle-proto` : `clipboard sent (text, 42 bytes)`,
+Each agent logs its decisions without ever writing content: "clipboard sent (text,
+42 bytes)", "ignored (secret)", "microphone: demand from claude.exe, sending started". This is what
+makes it possible to understand a copy and paste that did not do what was expected. The messages are
+in English, like the error texts of `passerelle-proto`: `clipboard sent (text, 42 bytes)`,
 `clipboard not sent: secret`, `clipboard not sent: too large`.
 
-Sous Windows, l'agent n'a ni fenêtre ni console : il écrit dans le journal d'événements, journal
-Application, source `passerelle`. L'installation enregistre cette source une fois, en administrateur,
-avec `passerelle.exe --register-event-source` lancé depuis le chemin définitif de l'exécutable, qui
-devient le fichier de messages de la source. Comme l'exécutable est sans console, elle le lance avec
-`Start-Process -Verb RunAs -Wait -PassThru` et vérifie son code de sortie. Sans cet enregistrement,
-l'agent tourne et journalise quand même, mais l'Observateur d'événements n'affiche pas le texte, qui
-reste dans les données de l'événement. On lit le journal dans l'Observateur d'événements (Journaux
-Windows > Application, source `passerelle`) ou avec
+Under Windows, the agent has neither window nor console: it writes to the event log, Application
+log, source `passerelle`. The installation registers this source once, as administrator,
+with `passerelle.exe --register-event-source` run from the executable's final path, which
+becomes the source's message file. Since the executable has no console, the installation starts it
+with `Start-Process -Verb RunAs -Wait -PassThru` and checks its exit code. Without this registration,
+the agent still runs and logs, but the Event Viewer does not show the text, which
+stays in the event data. The log is read in the Event Viewer (Windows Logs > Application, source
+`passerelle`) or with
 `Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'passerelle' } -MaxEvents 50`.
-Pour le développement, `--stderr` envoie les journaux sur la sortie d'erreur, visible seulement
-redirigée (`2>&1`).
+For development, `--stderr` sends the logs to standard error, visible only when
+redirected (`2>&1`).
 
-## Marqueurs de secret
+## Secret markers
 
-Vérifiés dans le code des gestionnaires le 2026-12-04.
+Checked in the managers' code on 2026-12-04.
 
-**Sous Windows**, un contenu est secret si l'un de ces formats est présent (formats enregistrés par
-`RegisterClipboardFormat`, [documentation Microsoft](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats)) :
+**Under Windows**, content is secret if one of these formats is present (formats registered with
+`RegisterClipboardFormat`, [Microsoft documentation](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats)):
 
-| Format | Secret si | Posé par |
+| Format | Secret if | Set by |
 |---|---|---|
-| `ExcludeClipboardContentFromMonitorProcessing` | présent, quelle que soit sa valeur | KeePassXC, KeePass 2.x |
-| `CanIncludeInClipboardHistory` | DWORD à 0 | KeePassXC, KeePass 2.x, Bitwarden |
-| `CanUploadToCloudClipboard` | DWORD à 0 | KeePassXC, KeePass 2.x, Bitwarden |
-| `Clipboard Viewer Ignore` | présent | KeePass 2.x |
+| `ExcludeClipboardContentFromMonitorProcessing` | present, whatever its value | KeePassXC, KeePass 2.x |
+| `CanIncludeInClipboardHistory` | DWORD at 0 | KeePassXC, KeePass 2.x, Bitwarden |
+| `CanUploadToCloudClipboard` | DWORD at 0 | KeePassXC, KeePass 2.x, Bitwarden |
+| `Clipboard Viewer Ignore` | present | KeePass 2.x |
 
-Bitwarden ne pose que les deux formats DWORD : il faut donc les lire tous, pas seulement le premier.
+Bitwarden sets only the two DWORD formats: all of them must therefore be read, not only the first.
 
-**Sous Linux**, un contenu est secret s'il propose le type `x-kde-passwordManagerHint` avec le contenu
-`secret`, ou s'il propose ce type sans qu'on puisse le lire. KeePassXC le pose, et Bitwarden aussi
-(sous X11 comme sous Wayland). **Limite connue** :
-quand Bitwarden passe par le portail de bureau GNOME, ce qu'il ne fait qu'en repli si sa méthode
-habituelle échoue, il ne peut pas poser ce type, et la copie n'est alors pas reconnue comme secrète.
+**Under Linux**, content is secret if it offers the `x-kde-passwordManagerHint` type with the content
+`secret`, or if it offers this type and it cannot be read. KeePassXC sets it, and so does Bitwarden
+(under X11 as under Wayland). **Known limit**:
+when Bitwarden goes through the GNOME desktop portal, which it does only as a fallback if its usual
+method fails, it cannot set this type, and the copy is then not recognized as secret.
 
-## Contraintes de l'extension GNOME
+## GNOME extension constraints
 
-- `St.Clipboard` donne `get_mimetypes`, `get_content` (asynchrone, rend un `GLib.Bytes`) et
-  `set_content`. `set_content` n'annonce **qu'un seul type** : l'extension pose `text/plain;charset=utf-8`
-  pour un texte, `image/png` pour une image.
-- Pour vérifier l'appelant, une méthode D-Bus de l'extension doit être écrite sous la forme
-  asynchrone de GJS (`MethodNameAsync(params, invocation)`), la seule qui reçoit l'invocation.
-  `invocation.get_sender()` donne le nom unique de l'appelant ; `GetConnectionCredentials` du bus en
-  donne le `ProcessFD` (un pidfd, à préférer au PID, qui peut être réattribué) et le `ProcessID`, et
-  `/proc/<pid>/exe` l'exécutable.
+- `St.Clipboard` provides `get_mimetypes`, `get_content` (asynchronous, returns a `GLib.Bytes`) and
+  `set_content`. `set_content` announces **a single type only**: the extension sets
+  `text/plain;charset=utf-8` for a text, `image/png` for an image.
+- To check the caller, a D-Bus method of the extension must be written in the asynchronous GJS form
+  (`MethodNameAsync(params, invocation)`), the only one that receives the invocation.
+  `invocation.get_sender()` gives the caller's unique name; the bus's `GetConnectionCredentials`
+  gives its `ProcessFD` (a pidfd, to be preferred over the PID, which can be reassigned) and its
+  `ProcessID`, and `/proc/<pid>/exe` the executable.

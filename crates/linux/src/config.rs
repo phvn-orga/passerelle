@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-/// The agent's configuration. See `docs/design.md`, section « Configuration ».
+/// The agent's configuration. See `docs/design.md`, section "Configuration".
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {

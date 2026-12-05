@@ -1,25 +1,25 @@
 # passerelle
 
-Relie un poste Linux (GNOME, Wayland) et un PC Windows utilisé à distance par Moonlight et Apollo :
+Links a Linux workstation (GNOME, Wayland) and a Windows PC used remotely through Moonlight and Apollo:
 
-- le **presse-papiers suit** : copié d'un côté, collé de l'autre, texte et images ;
-- le **micro du poste Linux** sert sur Windows, à la demande d'un programme autorisé, et seulement
-  quand on est devant Moonlight.
+- the **clipboard follows**: copied on one side, pasted on the other, text and images;
+- the **Linux workstation's microphone** serves on Windows, at the request of an allowed program, and only
+  while the user is in front of Moonlight.
 
-Tout passe par un réseau [Nebula](https://github.com/slackhq/nebula) existant, qui identifie les deux
-machines et chiffre le trafic.
+Everything goes through an existing [Nebula](https://github.com/slackhq/nebula) network, which identifies
+both machines and encrypts the traffic.
 
-- [Conception](docs/design.md) : ce que fait passerelle, comment, et pourquoi c'est sûr.
-- [Protocole](docs/protocol.md) : les messages échangés entre les deux agents.
+- [Design](docs/design.md): what passerelle does, how, and why it is safe.
+- [Protocol](docs/protocol.md): the messages exchanged between the two agents.
 
-## Prérequis
+## Prerequisites
 
-- Les deux machines sur le même réseau Nebula (1.12 ou plus), la machine Linux dans le groupe `linux`.
-- Linux : GNOME 50 sous Wayland, PipeWire (`pw-record`), Moonlight.
-- Windows : Apollo et [VB-Cable](https://vb-audio.com/Cable/).
+- Both machines on the same Nebula network (1.12 or later), the Linux machine in the `linux` group.
+- Linux: GNOME 50 under Wayland, PipeWire (`pw-record`), Moonlight.
+- Windows: Apollo and [VB-Cable](https://vb-audio.com/Cable/).
 
-## Publication
+## Release
 
-Chaque tag `v*` publie une release GitHub avec `passerelle` (agent Linux, x86_64),
-`passerelle.service` (son service systemd utilisateur), `passerelle.exe` (agent Windows, x86_64),
-`passerelle@phvn.shell-extension.zip` (extension GNOME) et `SHA256SUMS`.
+Each `v*` tag publishes a GitHub release with `passerelle` (Linux agent, x86_64),
+`passerelle.service` (its user systemd service), `passerelle.exe` (Windows agent, x86_64),
+`passerelle@phvn.shell-extension.zip` (GNOME extension) and `SHA256SUMS`.

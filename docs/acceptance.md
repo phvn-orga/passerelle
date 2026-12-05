@@ -1,38 +1,38 @@
-# Recette
+# Acceptance
 
-L'essai réel, sur les deux machines, avant de déclarer une version bonne. Chaque ligne se coche
-depuis Linux, avec Moonlight ouvert sur le bureau Windows. Une ligne qui échoue bloque la publication.
+The real-world test, on both machines, before declaring a version good. Each line is checked
+from Linux, with Moonlight open on the Windows desktop. A failing line blocks the release.
 
-## Presse-papiers
+## Clipboard
 
-| # | Geste | Attendu |
+| # | Action | Expected |
 |---|---|---|
-| 1 | Copier un texte sous Linux, entrer dans Moonlight, `Ctrl+V` dans le Bloc-notes | le texte, retours à la ligne compris |
-| 2 | Copier un texte sous Windows, sortir de Moonlight, coller dans un terminal Linux | le texte, sans `\r` |
-| 3 | Capture d'écran sous Linux (presse-papiers), entrer, coller dans Paint | l'image |
-| 4 | `Win+Maj+S` sous Windows, sortir, coller dans une application Linux | l'image |
-| 5 | Copier une plage dans un tableur, passer de l'autre côté, coller | le texte de la plage, pas une image |
-| 6 | Copier A sous Windows, sortir sans rien copier sous Linux, rentrer, coller | A (rien n'a été écrasé) |
-| 7 | Copier A sous Linux, entrer, ressortir, rentrer, coller | A, et le journal montre un seul envoi |
-| 8 | Copier un mot de passe depuis le gestionnaire sous Linux, entrer, coller | l'ancien contenu ; journal `clipboard not sent: secret` |
-| 9 | Même chose depuis un gestionnaire sous Windows, sortir, coller sous Linux | l'ancien contenu ; journal « ignoré (secret) » |
-| 10 | Copier une image de plus de 20 Mio, passer de l'autre côté | rien ne change ; journal `clipboard not sent: too large` |
-| 11 | Couper le Wi-Fi du portable, copier sous Linux, rétablir, entrer, coller | le texte, après reconnexion |
-| 12 | Survoler la vue d'ensemble de GNOME sans quitter Moonlight | aucun échange dans le journal |
+| 1 | Copy a text on Linux, enter Moonlight, `Ctrl+V` in Notepad | the text, line breaks included |
+| 2 | Copy a text on Windows, leave Moonlight, paste in a Linux terminal | the text, without `\r` |
+| 3 | Screenshot on Linux (clipboard), enter, paste in Paint | the image |
+| 4 | `Win+Shift+S` on Windows, leave, paste in a Linux application | the image |
+| 5 | Copy a range in a spreadsheet, go to the other side, paste | the text of the range, not an image |
+| 6 | Copy A on Windows, leave without copying anything on Linux, come back, paste | A (nothing was overwritten) |
+| 7 | Copy A on Linux, enter, leave again, come back, paste | A, and the log shows a single sending |
+| 8 | Copy a password from the manager on Linux, enter, paste | the old content; log `clipboard not sent: secret` |
+| 9 | Same thing from a manager on Windows, leave, paste on Linux | the old content; log "ignored (secret)" |
+| 10 | Copy an image larger than 20 MiB, go to the other side | nothing changes; log `clipboard not sent: too large` |
+| 11 | Turn off the laptop's Wi-Fi, copy on Linux, restore it, enter, paste | the text, after reconnection |
+| 12 | Hover GNOME's overview without leaving Moonlight | no exchange in the log |
 
-## Micro
+## Microphone
 
-| # | Geste | Attendu |
+| # | Action | Expected |
 |---|---|---|
-| 13 | Dans Moonlight, mode vocal de Claude Code, `Espace` maintenu, une phrase | la phrase transcrite ; indicateur de micro GNOME pendant la dictée seulement |
-| 14 | Même chose avec Moonlight réduit (`Ctrl+Alt+Shift+D`), en mode `tap` | rien n'est transcrit ; aucun indicateur de micro |
-| 15 | Enregistrer avec un programme hors de la liste (Discord, Magnétophone) | rien ; journal Windows sans demande |
-| 16 | Quitter Moonlight pendant une dictée | l'indicateur de micro GNOME s'éteint aussitôt |
+| 13 | In Moonlight, Claude Code voice mode, `Space` held, one sentence | the sentence transcribed; GNOME microphone indicator during the dictation only |
+| 14 | Same thing with Moonlight minimized (`Ctrl+Alt+Shift+D`), in `tap` mode | nothing is transcribed; no microphone indicator |
+| 15 | Record with a program outside the list (Discord, Sound Recorder) | nothing; Windows log without a demand |
+| 16 | Quit Moonlight during a dictation | the GNOME microphone indicator goes off immediately |
 
-## Sécurité
+## Security
 
-| # | Geste | Attendu |
+| # | Action | Expected |
 |---|---|---|
-| 17 | Depuis une machine Nebula hors du groupe `linux`, ouvrir le port 47210 du PC | refusé |
-| 18 | Depuis le réseau local, ouvrir le port 47210 de l'adresse LAN du PC | rien n'écoute |
-| 19 | Appeler la méthode de lecture du presse-papiers de l'extension avec `gdbus` | refusé |
+| 17 | From a Nebula machine outside the `linux` group, open port 47210 of the PC | refused |
+| 18 | From the local network, open port 47210 on the PC's LAN address | nothing listens |
+| 19 | Call the extension's clipboard read method with `gdbus` | refused |

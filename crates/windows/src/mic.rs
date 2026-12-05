@@ -1,4 +1,4 @@
-//! Microphone demand, as described in `docs/design.md`, section « Micro »: every 200 ms,
+//! Microphone demand, as described in `docs/design.md`, section "Microphone": every 200 ms,
 //! the audio sessions of the capture device (VB-Cable's `CABLE Output`) tell whether an
 //! allowed program records on it.
 //!

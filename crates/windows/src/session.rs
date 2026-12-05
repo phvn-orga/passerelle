@@ -135,7 +135,7 @@ where
 
 /// The demand to act on: the watcher's latest, or inactive once the watcher is gone. Nothing
 /// sees a demand end without it, and sound leaves Linux only on Windows' demand
-/// (`docs/design.md`, « Sécurité »).
+/// (`docs/design.md`, "Security").
 fn current_demand(demand: &mut watch::Receiver<MicDemand>) -> MicDemand {
     if demand.is_closed() {
         return MicDemand {
