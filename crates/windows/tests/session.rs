@@ -1,18 +1,23 @@
-//! The session against a fake Linux agent on a tokio duplex stream, and a double of the
-//! clipboard that keeps the real decision ([`answer_pull`]). Delays run on tokio's virtual
-//! clock.
+//! The session against a fake Linux agent on a tokio duplex stream, a double of the
+//! clipboard that keeps the real decision ([`answer_pull`]), and a speaker that records what
+//! it plays. Delays run on tokio's virtual clock.
 #![cfg(windows)]
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use passerelle_proto::{ClipboardContent, Hello, Message, MicDemand, PROTOCOL_VERSION, Role};
+use passerelle_proto::{
+    ClipboardContent, Hello, MIC_FRAME_BYTES, Message, MicDemand, PROTOCOL_VERSION, Role,
+};
 use passerelle_windows::clipboard::{
     Clipboard, Markers, Pull, ReadError, SetError, Snapshot, answer_pull, png_to_dib,
 };
+use passerelle_windows::playback::{Playback, Speaker};
 use passerelle_windows::session::{self, PEER_TIMEOUT, PING_INTERVAL, SessionError};
 use passerelle_windows::wire::{FrameReader, write_message};
 use tokio::io::{DuplexStream, ReadHalf, WriteHalf};
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout};
 
@@ -84,6 +89,105 @@ impl Clipboard for FakeClipboard {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Doubles of the microphone
+
+/// What happened to the speaker, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Played {
+    Started,
+    Pushed(Vec<u8>),
+    Stopped,
+}
+
+/// A speaker that records starts, pushes and stops. While `failing` is set, the playbacks it
+/// starts have already ended, like the real ones without a device.
+#[derive(Default)]
+struct FakeSpeaker {
+    played: Arc<Mutex<Vec<Played>>>,
+    failing: AtomicBool,
+}
+
+impl FakeSpeaker {
+    fn played(&self) -> Vec<Played> {
+        self.played.lock().unwrap().clone()
+    }
+
+    fn set_failing(&self, failing: bool) {
+        self.failing.store(failing, Ordering::Relaxed);
+    }
+}
+
+impl Speaker for FakeSpeaker {
+    fn start(&self) -> Box<dyn Playback> {
+        self.played.lock().unwrap().push(Played::Started);
+        Box::new(FakePlayback {
+            played: Arc::clone(&self.played),
+            ended: self.failing.load(Ordering::Relaxed),
+        })
+    }
+}
+
+struct FakePlayback {
+    played: Arc<Mutex<Vec<Played>>>,
+    ended: bool,
+}
+
+impl Playback for FakePlayback {
+    fn push(&mut self, frame: &[u8]) -> bool {
+        self.played
+            .lock()
+            .unwrap()
+            .push(Played::Pushed(frame.to_vec()));
+        !self.ended
+    }
+}
+
+impl Drop for FakePlayback {
+    fn drop(&mut self) {
+        self.played.lock().unwrap().push(Played::Stopped);
+    }
+}
+
+/// The microphone side of a session: the demand watcher's channel and the speaker.
+struct Mic {
+    demand: watch::Sender<MicDemand>,
+    speaker: Arc<FakeSpeaker>,
+}
+
+impl Mic {
+    fn new(demand: MicDemand) -> Self {
+        Mic {
+            demand: watch::channel(demand).0,
+            speaker: Arc::default(),
+        }
+    }
+
+    /// The watcher publishes a new demand.
+    fn set(&self, demand: MicDemand) {
+        self.demand.send_replace(demand);
+    }
+}
+
+fn recording(process: &str) -> MicDemand {
+    MicDemand {
+        active: true,
+        process: Some(process.into()),
+    }
+}
+
+fn no_demand() -> MicDemand {
+    MicDemand {
+        active: false,
+        process: None,
+    }
+}
+
+/// One 20 ms frame whose bytes are all `value`.
+fn frame(value: u8) -> Vec<u8> {
+    vec![value; MIC_FRAME_BYTES]
+}
+
+// ---------------------------------------------------------------------------------------------
 // Fake Linux agent
 
 struct Peer {
@@ -136,11 +240,23 @@ impl Peer {
     }
 }
 
-/// Starts a session and reads its `Hello`, without answering it.
+/// Starts a session without any microphone demand, and reads its `Hello` without answering
+/// it. The demand watcher is gone: the demand is inactive.
 fn start(clipboard: &Arc<FakeClipboard>) -> (Peer, JoinHandle<Result<(), SessionError>>) {
+    start_with_mic(clipboard, &Mic::new(no_demand()))
+}
+
+fn start_with_mic(
+    clipboard: &Arc<FakeClipboard>,
+    mic: &Mic,
+) -> (Peer, JoinHandle<Result<(), SessionError>>) {
     let (ours, theirs) = tokio::io::duplex(64 * 1024);
     let clipboard = Arc::clone(clipboard);
-    let task = tokio::spawn(async move { session::run(theirs, &*clipboard, WINDOWS_NAME).await });
+    let speaker = Arc::clone(&mic.speaker);
+    let demand = mic.demand.subscribe();
+    let task = tokio::spawn(async move {
+        session::run(theirs, &*clipboard, &*speaker, demand, WINDOWS_NAME).await
+    });
     let (reader, writer) = tokio::io::split(ours);
     let peer = Peer {
         reader: FrameReader::new(reader),
@@ -149,9 +265,21 @@ fn start(clipboard: &Arc<FakeClipboard>) -> (Peer, JoinHandle<Result<(), Session
     (peer, task)
 }
 
-/// Starts a session and completes the `Hello` exchange.
+/// Starts a session without any microphone demand, completes the `Hello` exchange, and reads
+/// the `MicDemand` that follows it.
 async fn connect(clipboard: &Arc<FakeClipboard>) -> (Peer, JoinHandle<Result<(), SessionError>>) {
-    let (mut peer, task) = start(clipboard);
+    let (mut peer, task) = connect_with_mic(clipboard, &Mic::new(no_demand())).await;
+    assert_eq!(peer.read().await.unwrap(), Message::MicDemand(no_demand()));
+    (peer, task)
+}
+
+/// Starts a session and completes the `Hello` exchange. The `MicDemand` that follows is left
+/// to read.
+async fn connect_with_mic(
+    clipboard: &Arc<FakeClipboard>,
+    mic: &Mic,
+) -> (Peer, JoinHandle<Result<(), SessionError>>) {
+    let (mut peer, task) = start_with_mic(clipboard, mic);
     assert_eq!(
         peer.read().await.unwrap(),
         Message::Hello(Hello {
@@ -271,17 +399,187 @@ async fn messages_linux_never_sends_close_the_connection() {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Microphone
+
+#[tokio::test(start_paused = true)]
+async fn the_current_demand_follows_hello() {
+    let clipboard = Arc::new(FakeClipboard::default());
+    let mic = Mic::new(recording("claude.exe"));
+    let (mut peer, _task) = connect_with_mic(&clipboard, &mic).await;
+    assert_eq!(
+        peer.read().await.unwrap(),
+        Message::MicDemand(recording("claude.exe"))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_change_of_the_demand_is_sent() {
+    let clipboard = Arc::new(FakeClipboard::default());
+    let mic = Mic::new(no_demand());
+    let (mut peer, _task) = connect_with_mic(&clipboard, &mic).await;
+    assert_eq!(peer.expect().await, Message::MicDemand(no_demand()));
+
+    mic.set(recording("claude.exe"));
+    assert_eq!(
+        peer.expect().await,
+        Message::MicDemand(recording("claude.exe"))
+    );
+    mic.set(no_demand());
+    assert_eq!(peer.expect().await, Message::MicDemand(no_demand()));
+    // The same demand again is not a change: the next frame answers the Ping.
+    mic.set(no_demand());
+    peer.ping_pong().await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn microphone_audio_without_demand_is_ignored() {
     let clipboard = Arc::new(FakeClipboard::default());
-    let (mut peer, _task) = connect(&clipboard).await;
-    peer.send(Message::MicAudio(vec![
-        0;
-        passerelle_proto::MIC_FRAME_BYTES
-    ]))
-    .await;
+    let mic = Mic::new(no_demand());
+    let (mut peer, _task) = connect_with_mic(&clipboard, &mic).await;
+    peer.expect().await;
+    peer.send(Message::MicAudio(frame(1))).await;
     peer.send(Message::MicStop).await;
     peer.ping_pong().await;
+    assert!(mic.speaker.played().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn microphone_audio_with_demand_is_played() {
+    let clipboard = Arc::new(FakeClipboard::default());
+    let mic = Mic::new(recording("claude.exe"));
+    let (mut peer, _task) = connect_with_mic(&clipboard, &mic).await;
+    peer.expect().await;
+    peer.send(Message::MicAudio(frame(1))).await;
+    peer.send(Message::MicAudio(frame(2))).await;
+    peer.ping_pong().await;
+    assert_eq!(
+        mic.speaker.played(),
+        [
+            Played::Started,
+            Played::Pushed(frame(1)),
+            Played::Pushed(frame(2))
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn mic_stop_stops_the_playback() {
+    let clipboard = Arc::new(FakeClipboard::default());
+    let mic = Mic::new(recording("claude.exe"));
+    let (mut peer, _task) = connect_with_mic(&clipboard, &mic).await;
+    peer.expect().await;
+    peer.send(Message::MicAudio(frame(1))).await;
+    peer.send(Message::MicStop).await;
+    // Linux may send again while the demand lasts: a new playback starts.
+    peer.send(Message::MicAudio(frame(2))).await;
+    peer.ping_pong().await;
+    assert_eq!(
+        mic.speaker.played(),
+        [
+            Played::Started,
+            Played::Pushed(frame(1)),
+            Played::Stopped,
+            Played::Started,
+            Played::Pushed(frame(2))
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ended_playback_is_replaced_at_the_next_frame() {
+    let clipboard = Arc::new(FakeClipboard::default());
+    let mic = Mic::new(recording("claude.exe"));
+    let (mut peer, _task) = connect_with_mic(&clipboard, &mic).await;
+    peer.expect().await;
+    // CABLE Input missing, or its stream failed: the playback has ended.
+    mic.speaker.set_failing(true);
+    peer.send(Message::MicAudio(frame(1))).await;
+    peer.ping_pong().await;
+    mic.speaker.set_failing(false);
+    peer.send(Message::MicAudio(frame(2))).await;
+    peer.send(Message::MicAudio(frame(3))).await;
+    peer.ping_pong().await;
+    assert_eq!(
+        mic.speaker.played(),
+        [
+            Played::Started,
+            Played::Pushed(frame(1)),
+            Played::Stopped,
+            Played::Started,
+            Played::Pushed(frame(2)),
+            Played::Pushed(frame(3))
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_the_connection_stops_the_playback() {
+    let clipboard = Arc::new(FakeClipboard::default());
+    let mic = Mic::new(recording("claude.exe"));
+    let (mut peer, task) = connect_with_mic(&clipboard, &mic).await;
+    peer.expect().await;
+    peer.send(Message::MicAudio(frame(1))).await;
+    peer.ping_pong().await;
+    drop(peer);
+    assert!(ended(task).await.is_ok());
+    assert_eq!(
+        mic.speaker.played(),
+        [Played::Started, Played::Pushed(frame(1)), Played::Stopped]
+    );
+}
+
+/// Nothing sees a demand end once its watcher is gone: the demand ends with it.
+#[tokio::test(start_paused = true)]
+async fn the_demand_ends_with_its_watcher() {
+    let clipboard = Arc::new(FakeClipboard::default());
+    let mic = Mic::new(recording("claude.exe"));
+    let (mut peer, _task) = connect_with_mic(&clipboard, &mic).await;
+    peer.expect().await;
+    peer.send(Message::MicAudio(frame(1))).await;
+    peer.ping_pong().await;
+
+    drop(mic.demand);
+    assert_eq!(peer.expect().await, Message::MicDemand(no_demand()));
+    peer.send(Message::MicAudio(frame(2))).await;
+    peer.ping_pong().await;
+    assert_eq!(
+        mic.speaker.played(),
+        [Played::Started, Played::Pushed(frame(1)), Played::Stopped]
+    );
+}
+
+/// A connection made after the watcher is gone gets no demand, whatever the last one was.
+#[tokio::test(start_paused = true)]
+async fn a_demand_without_watcher_is_inactive_after_hello() {
+    let clipboard = Arc::new(FakeClipboard::default());
+    let mic = Mic::new(recording("claude.exe"));
+    let (mut peer, _task) = start_with_mic(&clipboard, &mic);
+    drop(mic.demand);
+    assert!(matches!(peer.read().await.unwrap(), Message::Hello(_)));
+    peer.send(Message::Hello(Hello::new(Role::Linux, "test-linux")))
+        .await;
+    assert_eq!(peer.read().await.unwrap(), Message::MicDemand(no_demand()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_end_of_the_demand_stops_the_playback() {
+    let clipboard = Arc::new(FakeClipboard::default());
+    let mic = Mic::new(recording("claude.exe"));
+    let (mut peer, _task) = connect_with_mic(&clipboard, &mic).await;
+    peer.expect().await;
+    peer.send(Message::MicAudio(frame(1))).await;
+    peer.ping_pong().await;
+
+    mic.set(no_demand());
+    assert_eq!(peer.expect().await, Message::MicDemand(no_demand()));
+    // Audio still in flight once the demand ended is ignored.
+    peer.send(Message::MicAudio(frame(2))).await;
+    peer.ping_pong().await;
+    assert_eq!(
+        mic.speaker.played(),
+        [Played::Started, Played::Pushed(frame(1)), Played::Stopped]
+    );
 }
 
 // ---------------------------------------------------------------------------------------------

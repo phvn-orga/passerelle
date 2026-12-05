@@ -134,7 +134,9 @@ l'ancien contenu : c'est la seule limite connue, et elle est acceptée.
 - **Côté Windows**, l'agent interroge toutes les 200 ms les sessions audio du périphérique
   d'enregistrement `CABLE Output` (VB-Cable). Si un processus de la liste autorisée (configurable, par
   défaut celui de Claude Code) y a une session active, il envoie `MicDemand { active: true }`, puis
-  `active: false` quand plus aucun n'enregistre.
+  `active: false` quand plus aucun n'enregistre. Le mode vocal de Claude Code enregistre dans le
+  processus `claude.exe` lui-même, sur le périphérique d'enregistrement par défaut de Windows :
+  `CABLE Output` doit donc l'être.
 - **Côté Linux**, l'agent envoie le son tant que la demande est active et que Moonlight a le focus. Il
   lance alors `pw-record --raw --format s16 --rate 48000 --channels 1 -` sur le micro par défaut (sans
   `--raw`, `pw-record` écrit un en-tête AU avant les échantillons), découpe le flux en trames de 20 ms
@@ -173,7 +175,7 @@ exécute ce fichier peut lire ou écrire le presse-papiers.
 ```toml
 port = 47210
 allowed_group = "linux"
-mic_allowlist = ["claude.exe"]  # noms de processus, à confirmer à l'installation
+mic_allowlist = ["claude.exe"]  # noms d'exécutables, casse ignorée
 capture_device = "CABLE Output"
 playback_device = "CABLE Input"
 # canal nommé de l'API locale `info` de Nebula (HTTP sur le canal) : l'agent y lit son adresse Nebula

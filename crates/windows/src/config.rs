@@ -23,13 +23,15 @@ pub struct Config {
     /// Nebula group a caller's certificate must carry. Default `linux`.
     #[serde(default = "default_allowed_group")]
     pub allowed_group: String,
-    /// Process names allowed to request the microphone. Parsed, unused until the microphone.
+    /// Executable names allowed to request the microphone, case-insensitive. Default
+    /// `claude.exe`, Claude Code's voice mode.
     #[serde(default = "default_mic_allowlist")]
     pub mic_allowlist: Vec<String>,
-    /// Recording device watched for the microphone. Parsed, unused until the microphone.
+    /// Recording device whose audio sessions are watched (substring of its name). Default
+    /// `CABLE Output`.
     #[serde(default = "default_capture_device")]
     pub capture_device: String,
-    /// Device the received audio plays into. Parsed, unused until the microphone.
+    /// Device the received audio plays into (substring of its name). Default `CABLE Input`.
     #[serde(default = "default_playback_device")]
     pub playback_device: String,
     /// Named pipe of Nebula's `info` API. Default [`DEFAULT_NEBULA_INFO_PIPE`].
