@@ -408,7 +408,13 @@ fn set_blocking(content: ClipboardContent) -> Result<u32, SetError> {
             }
         }
     }
-    sequence().map_err(SetError::Unavailable)
+    // A set always moves the sequence: 0 here means it cannot be read.
+    match sequence() {
+        0 => Err(SetError::Unavailable(
+            "no clipboard sequence number after setting".to_owned(),
+        )),
+        sequence => Ok(sequence),
+    }
 }
 
 /// Reads the clipboard for a pull. The content is left out when it will not be sent anyway:
@@ -424,7 +430,7 @@ fn read_blocking(last_set: Option<u32>) -> Result<Snapshot, ReadError> {
     let _open = clipboard_win::Clipboard::new_attempts(OPEN_ATTEMPTS)
         .map_err(|err| unavailable("open", err))?;
     let mut snapshot = Snapshot {
-        sequence: sequence().map_err(ReadError)?,
+        sequence: sequence(),
         markers: Markers {
             exclude_from_monitor: raw::is_format_avail(exclude),
             can_include_in_history: read_marker(history),
@@ -485,10 +491,10 @@ fn register(name: &str) -> Result<u32, String> {
         .ok_or_else(|| format!("cannot register clipboard format {name}"))
 }
 
-fn sequence() -> Result<u32, String> {
-    raw::seq_num()
-        .map(NonZeroU32::get)
-        .ok_or_else(|| "no clipboard sequence number".to_owned())
+/// The clipboard sequence number. 0 is a real value: a logon session where nothing was copied
+/// yet.
+fn sequence() -> u32 {
+    raw::seq_num().map_or(0, NonZeroU32::get)
 }
 
 #[cfg(test)]
@@ -788,6 +794,16 @@ mod tests {
             panic!("expected a PNG");
         };
         assert_pixels(&png, &[&TOP, &BOTTOM]);
+    }
+
+    // A logon session where nothing was copied yet has sequence number 0: a value, not an error.
+    #[test]
+    fn a_fresh_session_with_nothing_copied_is_empty() {
+        let fresh = Snapshot {
+            text: None,
+            ..snapshot(0)
+        };
+        assert_eq!(answer_pull(fresh, None), Pull::Unchanged(NotSent::Empty));
     }
 
     #[test]
