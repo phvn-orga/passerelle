@@ -1,4 +1,4 @@
-//! Playback of the Linux microphone into VB-Cable's `CABLE Input` (`docs/conception.md`,
+//! Playback of the Linux microphone into VB-Cable's `CABLE Input` (`docs/design.md`,
 //! « Micro »): PCM s16le, 48 kHz, mono, through WASAPI in shared mode, with a 60 ms jitter
 //! buffer and silence when nothing arrives.
 //!

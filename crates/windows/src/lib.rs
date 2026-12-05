@@ -1,4 +1,4 @@
-//! The passerelle agent for the Windows PC, as described in `docs/conception.md`: listens on
+//! The passerelle agent for the Windows PC, as described in `docs/design.md`: listens on
 //! the PC's Nebula address, accepts only the Nebula group configured, serves the clipboard to
 //! the Linux agent, and plays its microphone when an allowed program records.
 //!

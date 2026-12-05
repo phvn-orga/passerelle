@@ -1,7 +1,7 @@
 //! The agent against a fake Windows agent speaking the real protocol on a local socket, and a
 //! double of the GNOME extension. Delays run on tokio's virtual clock.
 //!
-//! Each test names the line of `docs/recette.md` it stands for, when there is one.
+//! Each test names the line of `docs/acceptance.md` it stands for, when there is one.
 
 mod common;
 

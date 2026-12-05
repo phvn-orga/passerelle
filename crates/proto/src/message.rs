@@ -5,7 +5,7 @@ use crate::{
     normalize_text,
 };
 
-/// Message type bytes, as listed in `docs/protocole.md`.
+/// Message type bytes, as listed in `docs/protocol.md`.
 pub mod message_type {
     pub const HELLO: u8 = 0x01;
     pub const PING: u8 = 0x02;

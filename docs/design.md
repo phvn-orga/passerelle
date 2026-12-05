@@ -47,7 +47,7 @@ agent passerelle (service systemd de l'utilisateur)        · joue le son reçu 
   presse-papiers de Windows si Moonlight avait le focus), et se reconnecte avec un
   délai croissant (1 s, 2 s, 4 s… jusqu'à 30 s) quand elle tombe.
 - **Un seul flux TCP** porte tout (messages de contrôle, presse-papiers, audio). Le protocole est décrit
-  dans [protocole.md](protocole.md) et implémenté une seule fois, dans la caisse `passerelle-proto`,
+  dans [protocol.md](protocol.md) et implémenté une seule fois, dans la caisse `passerelle-proto`,
   que les deux agents partagent.
 - **Rust** pour les deux agents, un exécutable autonome par OS. L'extension GNOME est en JavaScript
   (GJS), GNOME l'impose.

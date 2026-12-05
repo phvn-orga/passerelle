@@ -1,6 +1,6 @@
 # passerelle
 
-Lire d'abord `docs/conception.md` et `docs/protocole.md` : ils font foi. Un écart entre le code et ces
+Lire d'abord `docs/design.md` et `docs/protocol.md` : ils font foi. Un écart entre le code et ces
 documents se corrige dans le code, ou se décide explicitement puis se reporte dans le document dans la
 même PR.
 
@@ -36,4 +36,4 @@ décode avec `Message::decode` et envoie `Message::encode`.
 - `cargo test --workspace` sur Linux (l'agent Windows s'y réduit à un binaire vide),
   `cargo test -p passerelle-windows` sur Windows.
 - Les tests de l'agent Linux remplacent l'extension GNOME et `pw-record` par des doubles ; l'essai réel
-  se fait sur la machine, avec la liste de `docs/recette.md`.
+  se fait sur la machine, avec la liste de `docs/acceptance.md`.

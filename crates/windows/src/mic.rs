@@ -1,4 +1,4 @@
-//! Microphone demand, as described in `docs/conception.md`, section « Micro »: every 200 ms,
+//! Microphone demand, as described in `docs/design.md`, section « Micro »: every 200 ms,
 //! the audio sessions of the capture device (VB-Cable's `CABLE Output`) tell whether an
 //! allowed program records on it.
 //!
@@ -87,7 +87,7 @@ fn watch_loop(capture_device: &str, allowlist: &[String], sender: &watch::Sender
             last_status = Some(status);
         }
         sender.send_if_modified(|current| {
-            // Only the state is a change (protocole.md): with several allowed processes
+            // Only the state is a change (protocol.md): with several allowed processes
             // recording, the session order may vary and must not resend the demand.
             if current.active == demand.active {
                 return false;

@@ -7,7 +7,7 @@
 //! real implementation, on `clipboard_win::raw` (safe functions only: the crate denies
 //! `unsafe_code`). Its Win32 calls block: it runs them on `tokio::task::spawn_blocking`.
 //!
-//! Formats (`docs/conception.md`, « Presse-papiers » and « Marqueurs de secret »):
+//! Formats (`docs/design.md`, « Presse-papiers » and « Marqueurs de secret »):
 //! - set: text as `CF_UNICODETEXT` with CRLF (`passerelle_proto::to_crlf`); PNG as the
 //!   registered `PNG` format and `CF_DIB`.
 //! - read: text wins over image; image from `PNG`, else `CF_DIBV5`, else `CF_DIB`.
@@ -29,7 +29,7 @@ use image::{DynamicImage, ImageFormat};
 use passerelle_proto::{ClipboardContent, MAX_CONTENT_LEN, normalize_text, to_crlf};
 use tracing::warn;
 
-/// Registered format names (`docs/conception.md`, « Marqueurs de secret »).
+/// Registered format names (`docs/design.md`, « Marqueurs de secret »).
 const FORMAT_PNG: &str = "PNG";
 const MARKER_EXCLUDE: &str = "ExcludeClipboardContentFromMonitorProcessing";
 const MARKER_HISTORY: &str = "CanIncludeInClipboardHistory";

@@ -9,8 +9,8 @@ Relie un poste Linux (GNOME, Wayland) et un PC Windows utilisé à distance par 
 Tout passe par un réseau [Nebula](https://github.com/slackhq/nebula) existant, qui identifie les deux
 machines et chiffre le trafic.
 
-- [Conception](docs/conception.md) : ce que fait passerelle, comment, et pourquoi c'est sûr.
-- [Protocole](docs/protocole.md) : les messages échangés entre les deux agents.
+- [Conception](docs/design.md) : ce que fait passerelle, comment, et pourquoi c'est sûr.
+- [Protocole](docs/protocol.md) : les messages échangés entre les deux agents.
 
 ## Prérequis
 

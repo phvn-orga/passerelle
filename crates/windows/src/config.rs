@@ -11,7 +11,7 @@ use serde::Deserialize;
 /// Named pipe of Nebula's local `info` API (HTTP over the pipe).
 pub const DEFAULT_NEBULA_INFO_PIPE: &str = r"\\.\pipe\ProtectedPrefix\Administrators\nebula-info";
 
-/// The agent's configuration. See `docs/conception.md`, section « Configuration ».
+/// The agent's configuration. See `docs/design.md`, section « Configuration ».
 ///
 /// Every key has a default, so a missing file means the defaults (see [`Config::load`]).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

@@ -1,6 +1,6 @@
 //! One connection from the Linux agent, from `Hello` until it closes.
 //!
-//! Mirrors `crates/linux/src/session.rs`, Windows side of `docs/protocole.md`:
+//! Mirrors `crates/linux/src/session.rs`, Windows side of `docs/protocol.md`:
 //! - send `Hello { role: windows, name }`, then wait the peer's for [`HELLO_TIMEOUT`];
 //!   `Hello::check(Role::Linux, None)` refuses another version or role.
 //! - `Ping` when nothing was sent for [`PING_INTERVAL`]; `Pong` to each `Ping`; the
@@ -15,7 +15,7 @@
 //! - `MicDemand`: the current demand ([`crate::mic::spawn_watch`]) right after the `Hello`
 //!   exchange, then at each change; inactive once the watcher is gone.
 //! - `MicAudio`: while the demand is active, pushed to a [`Playback`] started on the first
-//!   one, and again on the next one once it has ended; otherwise ignored (`docs/protocole.md`).
+//!   one, and again on the next one once it has ended; otherwise ignored (`docs/protocol.md`).
 //!   The playback stops on `MicStop`, when the demand ends, and when the connection closes.
 //! - `Hello` again, `MicDemand`, `ClipboardUnchanged`: Linux never sends them, the
 //!   connection closes ([`SessionError::Unexpected`]).
@@ -135,7 +135,7 @@ where
 
 /// The demand to act on: the watcher's latest, or inactive once the watcher is gone. Nothing
 /// sees a demand end without it, and sound leaves Linux only on Windows' demand
-/// (`docs/conception.md`, « Sécurité »).
+/// (`docs/design.md`, « Sécurité »).
 fn current_demand(demand: &mut watch::Receiver<MicDemand>) -> MicDemand {
     if demand.is_closed() {
         return MicDemand {
@@ -171,7 +171,7 @@ impl<C: Clipboard, S: Speaker, IO: AsyncRead + AsyncWrite> Session<'_, C, S, IO>
             Message::Ping => self.send(Message::Pong).await,
             Message::Pong => Ok(()),
             Message::MicAudio(pcm) => {
-                // Without an active demand, audio is dropped (`docs/protocole.md`).
+                // Without an active demand, audio is dropped (`docs/protocol.md`).
                 if self.demand.as_ref().is_some_and(|demand| demand.active) {
                     let speaker = self.speaker;
                     let playback = self.playback.get_or_insert_with(|| speaker.start());

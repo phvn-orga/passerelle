@@ -1,4 +1,4 @@
-//! The passerelle agent for the Linux workstation, as described in `docs/conception.md`:
+//! The passerelle agent for the Linux workstation, as described in `docs/design.md`:
 //! connection to the Windows agent while Moonlight runs, focus from the GNOME extension,
 //! clipboard in both directions, microphone on demand.
 
