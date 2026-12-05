@@ -13,9 +13,9 @@ from Linux, with Moonlight open on the Windows desktop. A failing line blocks th
 | 4 | `Win+Shift+S` on Windows, leave, paste in a Linux application | the image |
 | 5 | Copy a range in a spreadsheet, go to the other side, paste | the text of the range, not an image |
 | 6 | Copy A on Windows, leave without copying anything on Linux, come back, paste | A (nothing was overwritten) |
-| 7 | Copy A on Linux, enter, leave again, come back, paste | A, and the log shows a single sending |
+| 7 | Copy A on Linux, enter, leave again, come back, paste | A, and the log shows a single send |
 | 8 | Copy a password from the manager on Linux, enter, paste | the old content; log `clipboard not sent: secret` |
-| 9 | Same thing from a manager on Windows, leave, paste on Linux | the old content; log "ignored (secret)" |
+| 9 | Same thing from a manager on Windows, leave, paste on Linux | the old content; Windows log `clipboard not sent: secret` |
 | 10 | Copy an image larger than 20 MiB, go to the other side | nothing changes; log `clipboard not sent: too large` |
 | 11 | Turn off the laptop's Wi-Fi, copy on Linux, restore it, enter, paste | the text, after reconnection |
 | 12 | Hover GNOME's overview without leaving Moonlight | no exchange in the log |

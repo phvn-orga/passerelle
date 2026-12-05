@@ -48,7 +48,8 @@ document is its specification; in case of a discrepancy, it prevails and the cod
    delay, it closes the connection and reconnects, so that a late answer does not become an
    unsolicited `ClipboardData`. An answer that arrives when Moonlight has regained the focus is
    ignored: the Linux clipboard stays as it is. The same goes for the answer to a request sent
-   before Linux sends a content: Windows read it before receiving that content, which is newer.
+   before Linux sent content: Windows read its clipboard before receiving that content, which is
+   newer.
 5. **Microphone.** Windows sends `MicDemand` on each state change, and once right after `Hello`.
    Linux sends `MicAudio` frames as long as it is allowed to, then `MicStop`.
 

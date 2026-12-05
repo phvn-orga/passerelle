@@ -199,11 +199,11 @@ nebula_info_pipe = '\\.\pipe\ProtectedPrefix\Administrators\nebula-info'  # defa
 
 ## Logs
 
-Each agent logs its decisions without ever writing content: "clipboard sent (text,
-42 bytes)", "ignored (secret)", "microphone: demand from claude.exe, sending started". This is what
-makes it possible to understand a copy and paste that did not do what was expected. The messages are
-in English, like the error texts of `passerelle-proto`: `clipboard sent (text, 42 bytes)`,
-`clipboard not sent: secret`, `clipboard not sent: too large`.
+Each agent logs its decisions without ever writing content: `clipboard sent (text, 42 bytes)`,
+`clipboard not sent: secret`, `clipboard not sent: too large`,
+`microphone: sending started (requested by claude.exe)`. This is what makes it possible to
+understand a copy and paste that did not do what was expected. The messages are in English, like
+the error texts of `passerelle-proto`.
 
 Under Windows, the agent has neither window nor console: it writes to the event log, Application
 log, source `passerelle`. The installation registers this source once, as administrator,
