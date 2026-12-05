@@ -145,7 +145,7 @@ fn sessions(capture_device: &str) -> Result<Option<Vec<(String, bool)>>, wasapi:
 }
 
 /// The first active capture endpoint whose friendly name contains `name`.
-fn find_capture_device(name: &str) -> Result<Option<Device>, wasapi::WasapiError> {
+pub(crate) fn find_capture_device(name: &str) -> Result<Option<Device>, wasapi::WasapiError> {
     let devices = DeviceEnumerator::new()?.get_device_collection(Direction::Capture)?;
     for device in &devices {
         // An endpoint that cannot be read (removed meanwhile) is not the one looked for.

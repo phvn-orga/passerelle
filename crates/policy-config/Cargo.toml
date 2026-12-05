@@ -1,0 +1,27 @@
+[package]
+name = "passerelle-policy-config"
+description = "Changes Windows' default audio endpoint through IPolicyConfig"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+# The only crate of the workspace whose lints allow `unsafe_code` (one older
+# `#[allow]` remains in the Linux agent): the COM calls to
+# the undocumented IPolicyConfig interface live here, behind a safe API. Every
+# dependency is Windows-only, so the crate is empty on other targets.
+[target.'cfg(windows)'.dependencies]
+# Same version as the one wasapi pulls in, so the build holds a single copy.
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_System_Com"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+wasapi = "0.28.0"
+
+# Not `workspace = true`: this table replaces the workspace one, so it repeats
+# what it keeps from it.
+[lints.rust]
+unsafe_code = "allow"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"

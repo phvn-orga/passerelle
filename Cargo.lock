@@ -510,6 +510,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "passerelle-policy-config"
+version = "0.0.3"
+dependencies = [
+ "wasapi",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "passerelle-proto"
 version = "0.0.3"
 dependencies = [
@@ -527,6 +535,7 @@ dependencies = [
  "eventlog",
  "image",
  "log",
+ "passerelle-policy-config",
  "passerelle-proto",
  "serde",
  "serde_json",

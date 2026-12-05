@@ -26,5 +26,5 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy -p passerelle-proto -p passerelle-windows --all-targets -- -D warnings
-      - run: cargo test -p passerelle-proto -p passerelle-windows
+      - run: cargo clippy -p passerelle-proto -p passerelle-windows -p passerelle-policy-config --all-targets -- -D warnings
+      - run: cargo test -p passerelle-proto -p passerelle-windows -p passerelle-policy-config

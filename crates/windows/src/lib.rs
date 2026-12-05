@@ -10,6 +10,8 @@ pub mod clipboard;
 #[cfg(windows)]
 pub mod config;
 #[cfg(windows)]
+pub mod default_mic;
+#[cfg(windows)]
 pub mod instance;
 #[cfg(windows)]
 pub mod logging;
