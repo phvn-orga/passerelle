@@ -495,7 +495,7 @@ dependencies = [
 
 [[package]]
 name = "passerelle"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "image",
  "libc",
@@ -511,7 +511,7 @@ dependencies = [
 
 [[package]]
 name = "passerelle-policy-config"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "wasapi",
  "windows 0.62.2",
@@ -519,7 +519,7 @@ dependencies = [
 
 [[package]]
 name = "passerelle-proto"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -529,7 +529,7 @@ dependencies = [
 
 [[package]]
 name = "passerelle-windows"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "clipboard-win",
  "eventlog",
