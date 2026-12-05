@@ -145,8 +145,8 @@ therefore, for a large image, paste the old content: this is the only known limi
     one is not a disconnection;
   - the record is saved, before switching, to `%LOCALAPPDATA%\passerelle\default-mic.json`, and
     removed once restored: an agent that died while connected restores at its next start. Nothing
-    is switched when the record cannot be saved. A role whose default cannot be read, or whose device cannot be set back (microphone unplugged), at restore
-    stays in the file, for the next restore;
+    is switched when the record cannot be saved. A role whose default cannot be read, or whose
+    device cannot be set back (microphone unplugged), stays in the file for the next restore;
   - a missing device (VB-Cable absent, the recorded microphone unplugged) is logged once and never
     stops the agent.
 
