@@ -491,8 +491,9 @@ fn register(name: &str) -> Result<u32, String> {
         .ok_or_else(|| format!("cannot register clipboard format {name}"))
 }
 
-/// The clipboard sequence number. 0 is a real value: a logon session where nothing was copied
-/// yet.
+/// The clipboard sequence number. Windows returns 0 in a logon session where nothing was copied
+/// yet, and also without `WINSTA_ACCESSCLIPBOARD` access. A pull reads it with the clipboard
+/// open, so access is granted there and 0 is a real value.
 fn sequence() -> u32 {
     raw::seq_num().map_or(0, NonZeroU32::get)
 }
