@@ -36,3 +36,11 @@ from Linux, with Moonlight open on the Windows desktop. A failing line blocks th
 | 17 | From a Nebula machine outside the `linux` group, open port 47210 of the PC | refused |
 | 18 | From the local network, open port 47210 on the PC's LAN address | nothing listens |
 | 19 | Call the extension's clipboard read method with `gdbus` | refused |
+
+## Default microphone
+
+| # | Action | Expected |
+|---|---|---|
+| 20 | Start Moonlight, then look at Windows' default recording device | `CABLE Output` for every role; back to the previous microphone once Moonlight quits |
+| 21 | While connected, choose another default microphone in Windows, then quit Moonlight | the chosen microphone stays the default |
+| 22 | With a Claude Code session started before Moonlight, dictate in Moonlight | the sentence transcribed; if not, a running `claude.exe` keeps the device it resolved at start (see `design.md`) |
