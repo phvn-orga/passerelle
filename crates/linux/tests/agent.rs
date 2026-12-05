@@ -1,7 +1,7 @@
 //! The agent against a fake Windows agent speaking the real protocol on a local socket, and a
 //! double of the GNOME extension. Delays run on tokio's virtual clock.
 //!
-//! Each test names the line of `docs/recette.md` it stands for, when there is one.
+//! Each test names the line of `docs/acceptance.md` it stands for, when there is one.
 
 mod common;
 
@@ -168,7 +168,7 @@ async fn connected_only_while_moonlight_runs() {
 // ---------------------------------------------------------------------------------------------
 // Clipboard, Linux to Windows
 
-/// Recette 1.
+/// Acceptance 1.
 #[tokio::test(start_paused = true)]
 async fn entering_sends_the_text_with_lf() {
     let h = Harness::start().await;
@@ -181,7 +181,7 @@ async fn entering_sends_the_text_with_lf() {
     );
 }
 
-/// Recette 3.
+/// Acceptance 3.
 #[tokio::test(start_paused = true)]
 async fn entering_sends_the_image() {
     let h = Harness::start().await;
@@ -196,7 +196,7 @@ async fn entering_sends_the_image() {
     );
 }
 
-/// Recette 7: the journal shows a single sending, and never the content.
+/// Acceptance 7: the journal shows a single sending, and never the content.
 #[tokio::test(start_paused = true)]
 async fn same_content_goes_once_and_never_into_the_logs() {
     capture_logs();
@@ -225,7 +225,7 @@ async fn same_content_goes_once_and_never_into_the_logs() {
     assert!(!logs.contains("content-marker"), "{logs}");
 }
 
-/// Recette 8.
+/// Acceptance 8.
 #[tokio::test(start_paused = true)]
 async fn secret_is_never_sent() {
     capture_logs();
@@ -237,7 +237,7 @@ async fn secret_is_never_sent() {
     assert!(logged().contains("clipboard not sent: secret"));
 }
 
-/// Recette 10.
+/// Acceptance 10.
 #[tokio::test(start_paused = true)]
 async fn content_over_20_mib_is_not_sent() {
     capture_logs();
@@ -258,7 +258,7 @@ async fn empty_clipboard_sends_nothing() {
     peer.quiet_for(Duration::from_secs(3)).await;
 }
 
-/// Recette 12: hovering GNOME's overview without leaving Moonlight.
+/// Acceptance 12: hovering GNOME's overview without leaving Moonlight.
 #[tokio::test(start_paused = true)]
 async fn brief_focus_changes_exchange_nothing() {
     let h = Harness::start().await;
@@ -282,7 +282,7 @@ async fn brief_focus_changes_exchange_nothing() {
 // ---------------------------------------------------------------------------------------------
 // Clipboard, Windows to Linux
 
-/// Recette 2.
+/// Acceptance 2.
 #[tokio::test(start_paused = true)]
 async fn leaving_sets_the_windows_text_without_cr() {
     capture_logs();
@@ -304,7 +304,7 @@ async fn leaving_sets_the_windows_text_without_cr() {
     assert!(!logs.contains("from windows"), "{logs}");
 }
 
-/// Recette 4.
+/// Acceptance 4.
 #[tokio::test(start_paused = true)]
 async fn leaving_sets_the_windows_image_decoded_and_encoded_again() {
     let h = Harness::start().await;
@@ -342,7 +342,7 @@ async fn broken_image_is_ignored_and_the_connection_stays() {
     assert!(h.shell.written().is_empty());
 }
 
-/// Recette 6: what came from Windows does not go back and overwrite it.
+/// Acceptance 6: what came from Windows does not go back and overwrite it.
 #[tokio::test(start_paused = true)]
 async fn windows_content_is_not_sent_back() {
     let h = Harness::start().await;
@@ -581,7 +581,7 @@ async fn message_meant_for_windows_closes_the_connection() {
 // ---------------------------------------------------------------------------------------------
 // Reconnection
 
-/// Recette 11: copied on Linux while the connection was down, Moonlight entered before it
+/// Acceptance 11: copied on Linux while the connection was down, Moonlight entered before it
 /// came back.
 #[tokio::test(start_paused = true)]
 async fn after_reconnecting_the_clipboard_follows_into_moonlight() {

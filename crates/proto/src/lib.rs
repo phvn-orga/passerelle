@@ -1,4 +1,4 @@
-//! The passerelle protocol, as specified in `docs/protocole.md`.
+//! The passerelle protocol, as specified in `docs/protocol.md`.
 //!
 //! One TCP stream carries length-prefixed frames:
 //! `length: u32 BE | type: u8 | payload (length - 1 bytes)`.

@@ -1,39 +1,44 @@
 # passerelle
 
-Lire d'abord `docs/conception.md` et `docs/protocole.md` : ils font foi. Un écart entre le code et ces
-documents se corrige dans le code, ou se décide explicitement puis se reporte dans le document dans la
-même PR.
+Read `docs/design.md` and `docs/protocol.md` first: they prevail. A discrepancy between the code and
+these documents is fixed in the code, or is decided explicitly and then carried over into the document
+in the same PR.
 
-## Organisation
+## Language
 
-- `crates/proto` : le protocole (trames, messages, codec), partagé par les deux agents. Aucune
-  dépendance à un OS.
-- `crates/linux` : l'agent Linux (binaire `passerelle`).
-- `crates/windows` : l'agent Windows. Membre du workspace sur tous les OS, mais son code et ses
-  dépendances (`[target.'cfg(windows)'.dependencies]`) n'existent que sous Windows : ailleurs il se
-  réduit à un binaire vide. Le binaire s'appelle `passerelle-windows.exe` pour ne pas écraser celui de
-  l'agent Linux dans `target/` ; la publication le renomme `passerelle.exe`.
-- `gnome-extension/passerelle@phvn` : l'extension GNOME Shell (GJS).
+The repository is written in English (code, comments, docs, logs, commit messages), except the
+product name `passerelle`.
 
-## Règles qui ne se discutent pas
+## Organization
 
-- **Aucun contenu dans les journaux** : ni texte copié, ni image, ni audio. Seulement le genre, la
-  taille et la décision (envoyé, ignoré et pourquoi).
-- **Les invariants de sécurité de la conception sont testés** : ClipboardData non sollicité refusé,
-  taille maximale, contenu marqué secret jamais envoyé, appelant de l'extension vérifié, groupe Nebula
-  vérifié côté Windows. Une PR qui touche à l'un d'eux garde ou ajoute son test.
-- **Aucune dépendance native lourde** : le micro Linux passe par `pw-record`, pas par une liaison
-  PipeWire.
+- `crates/proto`: the protocol (frames, messages, codec), shared by both agents. No dependency on an
+  OS.
+- `crates/linux`: the Linux agent (binary `passerelle`).
+- `crates/windows`: the Windows agent. A workspace member on every OS, but its code and its
+  dependencies (`[target.'cfg(windows)'.dependencies]`) exist only under Windows: elsewhere it is
+  reduced to an empty binary. The binary is named `passerelle-windows.exe` so as not to overwrite the
+  Linux agent's in `target/`; the release renames it `passerelle.exe`.
+- `gnome-extension/passerelle@phvn`: the GNOME Shell extension (GJS).
 
-## Protocole partagé
+## Non-negotiable rules
 
-`passerelle-proto` est synchrone (`read_message`/`write_message` sur `Read`/`Write`) et ne dépend
-d'aucun runtime. Un agent asynchrone lit lui-même l'en-tête, le valide avec `parse_header`, puis
-décode avec `Message::decode` et envoie `Message::encode`.
+- **No content in the logs**: no copied text, no image, no audio. Only the kind, the size and the
+  decision (sent, ignored and why).
+- **The security invariants of the design are tested**: unsolicited ClipboardData refused, maximum
+  size, content marked secret never sent, extension caller checked, Nebula group checked on the
+  Windows side. A PR that touches one of them keeps or adds its test.
+- **No heavy native dependency**: the Linux microphone goes through `pw-record`, not through a
+  PipeWire binding.
+
+## Shared protocol
+
+`passerelle-proto` is synchronous (`read_message`/`write_message` on `Read`/`Write`) and depends on
+no runtime. An asynchronous agent reads the header itself, validates it with `parse_header`, then
+decodes with `Message::decode` and sends with `Message::encode`.
 
 ## Tests
 
-- `cargo test --workspace` sur Linux (l'agent Windows s'y réduit à un binaire vide),
-  `cargo test -p passerelle-windows` sur Windows.
-- Les tests de l'agent Linux remplacent l'extension GNOME et `pw-record` par des doubles ; l'essai réel
-  se fait sur la machine, avec la liste de `docs/recette.md`.
+- `cargo test --workspace` on Linux (the Windows agent is reduced to an empty binary there),
+  `cargo test -p passerelle-windows` on Windows.
+- The Linux agent's tests replace the GNOME extension and `pw-record` with doubles; the real-world test
+  is done on the machine, with the list in `docs/acceptance.md`.

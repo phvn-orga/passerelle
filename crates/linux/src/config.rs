@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-/// The agent's configuration. See `docs/conception.md`, section « Configuration ».
+/// The agent's configuration. See `docs/design.md`, section "Configuration".
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -35,7 +35,7 @@ fn default_moonlight_match() -> String {
 pub enum ConfigError {
     #[error(
         "no configuration file at {}: create it with at least `peer` and `peer_name` \
-         (see docs/conception.md, section Configuration)",
+         (see docs/design.md, section Configuration)",
         .0.display()
     )]
     Missing(PathBuf),
