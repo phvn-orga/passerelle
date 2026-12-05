@@ -14,9 +14,11 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::net::IpAddr;
 use std::os::windows::fs::OpenOptionsExt;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
+use tokio::sync::Semaphore;
 use tracing::{info, warn};
 
 /// The access Nebula grants to the group its info pipe is opened to, and nothing more:
@@ -37,6 +39,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const BUSY_RETRY: Duration = Duration::from_millis(50);
 /// `ERROR_PIPE_BUSY`: the pipe exists but no instance is free right now.
 const ERROR_PIPE_BUSY: i32 = 231;
+/// `SECURITY_IDENTIFICATION`: the pipe server may identify the agent's user, not
+/// impersonate it. tokio's pipe client set it by default; std's `OpenOptions` does not.
+const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
 /// Bound on an answer, headers and body: an identity is a few hundred bytes.
 const MAX_RESPONSE: usize = 64 * 1024;
 
@@ -86,12 +91,18 @@ pub enum NebulaError {
 #[derive(Debug, Clone)]
 pub struct InfoApi {
     pipe: String,
+    /// One exchange at a time, shared by the clones: a blocking thread stuck on a silent
+    /// Nebula outlives the timeout, and must not be joined by one more per caller.
+    in_flight: Arc<Semaphore>,
 }
 
 impl InfoApi {
     /// `pipe` is the full pipe path, such as [`crate::config::DEFAULT_NEBULA_INFO_PIPE`].
     pub fn new(pipe: impl Into<String>) -> Self {
-        InfoApi { pipe: pipe.into() }
+        InfoApi {
+            pipe: pipe.into(),
+            in_flight: Arc::new(Semaphore::new(1)),
+        }
     }
 
     /// This PC's certificate: `GET /v1/identity`.
@@ -127,13 +138,21 @@ impl InfoApi {
         let pipe = self.pipe.clone();
         let request =
             format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
-        // A stuck Nebula keeps the blocking thread until it answers or closes the pipe; the
-        // caller is released after REQUEST_TIMEOUT all the same.
-        let exchange = tokio::task::spawn_blocking(move || exchange(&pipe, &request));
+        let in_flight = Arc::clone(&self.in_flight);
+        // A stuck Nebula keeps the blocking thread, and its permit, until it answers or
+        // closes the pipe; the caller is released after REQUEST_TIMEOUT all the same.
+        let exchange = async move {
+            let permit = in_flight.acquire_owned().await.map_err(io::Error::other)?;
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                exchange(&pipe, &request)
+            })
+            .await
+            .map_err(io::Error::other)?
+        };
         let answer = tokio::time::timeout(REQUEST_TIMEOUT, exchange)
             .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "no answer in time"))?
-            .map_err(io::Error::other)??;
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "no answer in time"))??;
         match answer.status {
             200 => serde_json::from_slice(&answer.body)
                 .map_err(|err| NebulaError::Invalid(err.to_string())),
@@ -192,6 +211,7 @@ fn open(pipe: &str) -> io::Result<File> {
     loop {
         match OpenOptions::new()
             .access_mode(PIPE_CLIENT_ACCESS)
+            .security_qos_flags(SECURITY_IDENTIFICATION)
             .open(pipe)
         {
             Err(err)
@@ -204,13 +224,10 @@ fn open(pipe: &str) -> io::Result<File> {
     }
 }
 
-/// Reads what is there. The server closing its end is the end of the answer, not an error.
+/// Reads what is there. `File::read` gives 0, not an error, once the server closes its end.
 fn read_some(pipe: &mut File, buffer: &mut Vec<u8>) -> io::Result<usize> {
     let mut chunk = [0; 4096];
-    let read = match pipe.read(&mut chunk) {
-        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => 0,
-        result => result?,
-    };
+    let read = pipe.read(&mut chunk)?;
     buffer.extend_from_slice(&chunk[..read]);
     Ok(read)
 }
