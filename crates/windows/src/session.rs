@@ -62,6 +62,7 @@ pub enum SessionError {
 /// Runs one connection until it ends. `Ok(())` when the peer closes it cleanly between two
 /// frames (`passerelle_proto::Error::Closed`). `name` is this PC's name, sent in `Hello`.
 /// `demand` is the microphone demand, `speaker` plays the audio received while it is active.
+/// `connected` runs once the peer's `Hello` is accepted.
 ///
 /// Cancel safe in the sense the server needs: dropping the future (task aborted when a newer
 /// connection replaces this one) closes the stream and stops the playback.
@@ -71,6 +72,7 @@ pub async fn run<C, S, IO>(
     speaker: &S,
     mut demand: watch::Receiver<MicDemand>,
     name: &str,
+    connected: impl FnOnce(),
 ) -> Result<(), SessionError>
 where
     C: Clipboard,
@@ -99,6 +101,7 @@ where
     };
     peer.check(Role::Linux, None)?;
     info!("connected to the Linux agent {}", peer.name);
+    connected();
     let current = current_demand(&mut demand);
     session.demand_changed(current).await?;
 

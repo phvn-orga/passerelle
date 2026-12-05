@@ -9,6 +9,10 @@
 //! One connection at a time: an accepted connection replaces the current one, whose task is
 //! aborted (its stream closes). Checks may finish out of order: the connection accepted last
 //! wins.
+//!
+//! [`Presence`] events drive the default microphone ([`crate::default_mic`]): `Connected` when the
+//! current session's `Hello` is accepted, `Disconnected` when the current session ends, aborted
+//! or not. A replaced session reports neither.
 
 use std::future::Future;
 use std::io;
@@ -17,11 +21,12 @@ use std::sync::{Arc, Mutex};
 
 use passerelle_proto::MicDemand;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
 use tracing::{info, warn};
 
 use crate::clipboard::Clipboard;
+use crate::default_mic::Presence;
 use crate::nebula::{Identity, InfoApi, NebulaError};
 use crate::playback::Speaker;
 use crate::session;
@@ -68,7 +73,8 @@ pub async fn check_caller<I: Identities>(
 
 /// Accepts connections forever, each checked then run by [`crate::session::run`], the newest
 /// replacing the current one. Returns only if `accept` fails for good. Each session gets its
-/// own receiver of `demand`.
+/// own receiver of `demand`. Clients come and go on `presence`.
+#[allow(clippy::too_many_arguments)]
 pub async fn serve<I, C, S>(
     listener: TcpListener,
     identities: I,
@@ -77,6 +83,7 @@ pub async fn serve<I, C, S>(
     speaker: Arc<S>,
     demand: watch::Receiver<MicDemand>,
     name: String,
+    presence: mpsc::UnboundedSender<Presence>,
 ) -> io::Error
 where
     I: Identities,
@@ -90,6 +97,7 @@ where
         speaker,
         demand,
         name,
+        presence,
         current: Mutex::new(Current::default()),
     });
     let mut accepted: u64 = 0;
@@ -113,9 +121,13 @@ where
             }
             Err(err) => {
                 // The next listener starts afresh: no session of this one may outlive it.
-                let mut current = shared.lock_current();
-                current.stopped = true;
-                if let Some(session) = current.session.take() {
+                let session = {
+                    let mut current = shared.lock_current();
+                    current.stopped = true;
+                    current.session.take()
+                };
+                // Outside the lock, which the aborted session's end takes.
+                if let Some(session) = session {
                     session.abort();
                 }
                 return err;
@@ -131,6 +143,7 @@ struct Shared<I, C, S> {
     speaker: Arc<S>,
     demand: watch::Receiver<MicDemand>,
     name: String,
+    presence: mpsc::UnboundedSender<Presence>,
     current: Mutex<Current>,
 }
 
@@ -169,13 +182,19 @@ impl<I: Identities, C: Clipboard, S: Speaker> Shared<I, C, S> {
         }
         let shared = Arc::clone(&self);
         let demand = self.demand.clone();
+        let connected = Arc::clone(&self);
+        // Built outside the task, so that it also runs for a task aborted before its first poll.
+        let ended = Arc::clone(&self);
+        let ended = OnDrop(Some(move || ended.report(order, Presence::Disconnected)));
         let task = tokio::spawn(async move {
+            let _ended = ended;
             let session = session::run(
                 stream,
                 &*shared.clipboard,
                 &*shared.speaker,
                 demand,
                 &shared.name,
+                move || connected.report(order, Presence::Connected),
             );
             match session.await {
                 Ok(()) => info!("connection from {caller} closed by the Linux agent"),
@@ -188,6 +207,28 @@ impl<I: Identities, C: Clipboard, S: Speaker> Shared<I, C, S> {
         if let Some(previous) = previous.filter(|previous| !previous.is_finished()) {
             previous.abort();
             info!("previous connection closed: replaced by the connection from {caller}");
+        }
+    }
+
+    /// Reports `presence` for the session accepted as `order`, unless a newer one is current:
+    /// a replaced session neither connects nor disconnects. Sent under the lock, so that no
+    /// event of a replaced session follows the replacing one's.
+    fn report(&self, order: u64, presence: Presence) {
+        let current = self.lock_current();
+        if current.order == order {
+            // The receiver gone (no default microphone thread), nobody listens.
+            _ = self.presence.send(presence);
+        }
+    }
+}
+
+/// Runs its closure when dropped.
+struct OnDrop<F: FnOnce()>(Option<F>);
+
+impl<F: FnOnce()> Drop for OnDrop<F> {
+    fn drop(&mut self) {
+        if let Some(f) = self.0.take() {
+            f();
         }
     }
 }

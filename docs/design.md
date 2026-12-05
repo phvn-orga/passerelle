@@ -133,8 +133,33 @@ therefore, for a large image, paste the old content: this is the only known limi
   recording device (VB-Cable). If a process from the allowlist (configurable, by default the Claude
   Code one) has an active session on it, it sends `MicDemand { active: true }`, then
   `active: false` when none records anymore. Claude Code's voice mode records in the
-  `claude.exe` process itself, on the Windows default recording device:
-  `CABLE Output` must therefore be that device.
+  `claude.exe` process itself, on the Windows default recording device: the agent makes
+  `CABLE Output` that device while a Linux agent is connected, and only then (below).
+- **The default recording device, on the Windows side**, follows the connection, so that the real
+  microphone stays the default for every local use the rest of the time:
+  - when a Linux agent connects (its `Hello` accepted), the agent records the default recording
+    device of each role (console, multimedia, communications), then makes `CABLE Output` the
+    default for all three;
+  - once no Linux agent is connected, it puts back the recorded device of each role still on
+    `CABLE Output`; a role the user changed meanwhile is left alone. A connection replacing another
+    one is not a disconnection;
+  - the record is saved, before switching, to `%LOCALAPPDATA%\passerelle\default-mic.json`, and
+    removed once restored: an agent that died while connected restores at its next start. Nothing
+    is switched when the record cannot be saved. A role whose default cannot be read, or whose
+    device cannot be set back (microphone unplugged), stays in the file for the next restore;
+  - a missing device (VB-Cable absent, the recorded microphone unplugged) is logged once and never
+    stops the agent.
+
+  Windows has no public API to change a default device: the agent goes through the undocumented
+  COM interface `IPolicyConfig`, stable since Windows 10 RS1, as every tool that does it. Its calls
+  take `unsafe`, so they live in the `passerelle-policy-config` crate, behind a safe API: it is the
+  one crate that allows `unsafe_code`, which the workspace denies (`CLAUDE.md` gives the rule).
+  Reading the default devices stays on `wasapi`.
+
+  **To verify in the acceptance run**: a `claude.exe` already running may keep the device it
+  resolved at start rather than take the new default at its next dictation
+  (anthropics/claude-code#88890 describes this on macOS). The switch would then apply only to
+  Claude Code sessions started after the connection.
 - **On the Linux side**, the agent sends the sound as long as the demand is active and Moonlight has
   the focus. It then starts `pw-record --raw --format s16 --rate 48000 --channels 1 -` on the default
   microphone (without `--raw`, `pw-record` writes an AU header before the samples), cuts the stream

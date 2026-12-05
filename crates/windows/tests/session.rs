@@ -255,7 +255,7 @@ fn start_with_mic(
     let speaker = Arc::clone(&mic.speaker);
     let demand = mic.demand.subscribe();
     let task = tokio::spawn(async move {
-        session::run(theirs, &*clipboard, &*speaker, demand, WINDOWS_NAME).await
+        session::run(theirs, &*clipboard, &*speaker, demand, WINDOWS_NAME, || {}).await
     });
     let (reader, writer) = tokio::io::split(ours);
     let peer = Peer {
